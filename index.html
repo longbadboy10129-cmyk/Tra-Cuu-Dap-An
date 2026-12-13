@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Quét Đáp Án" />
+  <meta name="theme-color" content="#080c14" />
+  <title>Quét Đáp Án Màn Hình PC · iOS PWA</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./vendor/xlsx.full.min.js" defer></script>
+  <script src="./vendor/pdf.min.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Camera toàn màn hình -->
+    <video id="cameraVideo" class="camera-video hidden" autoplay playsinline muted></video>
+    <canvas id="captureCanvas" class="hidden"></canvas>
+    <canvas id="motionCanvas" class="hidden" width="64" height="64"></canvas>
+    <input id="nativeCameraInput" type="file" accept="image/*" capture="environment" class="hidden" />
+
+    <!-- Màn hình chờ khi chưa mở live camera -->
+    <div id="cameraPlaceholder" class="camera-placeholder">
+      <div class="placeholder-icon">📷</div>
+      <h2>Quét Đáp Án Màn Hình PC</h2>
+      <p id="cameraStatusMsg">
+        Chạy độc lập 100% trên iPhone — tự động xóa sọc màn hình PC và hiện ngay đáp án khớp ≥ 90% bên dưới (hỗ trợ chống đảo đáp án).
+      </p>
+      <div class="placeholder-actions">
+        <button id="btnStartCamera" class="btn btn-success">📷 Bật Camera trực tiếp</button>
+        <button id="btnNativeCapture" class="btn btn-secondary">📸 Chụp qua Camera máy</button>
+      </div>
+    </div>
+
+    <!-- Khung ngắm ROI nổi trên camera -->
+    <div id="roiOverlay" class="roi-overlay hidden">
+      <div id="roiFrame" class="roi-frame">
+        <span class="roi-corner tl"></span>
+        <span class="roi-corner tr"></span>
+        <span class="roi-corner bl"></span>
+        <span class="roi-corner br"></span>
+        <div class="scan-beam"></div>
+      </div>
+      <div class="roi-hint">
+        <span id="roiHintText">Đưa câu hỏi & đáp án vào khung</span>
+        <button id="btnRoiSize" class="roi-size-btn" type="button">Khung: Vừa</button>
+      </div>
+    </div>
+
+    <!-- Thanh nổi trên cùng -->
+    <header class="top-bar">
+      <div class="pill-group">
+        <button id="btnToggleDemoire" class="glass-pill active-green" type="button" title="Chuyển mức độ xóa sọc màn hình PC">
+          <span id="demoireDot" class="dot"></span>
+          <span id="demoirePillText">Khử sọc: Chuẩn</span>
+        </button>
+        <button id="btnOpenDatasets" class="glass-pill" type="button">
+          📚 <span id="datasetCountLabel">Nguồn (0)</span>
+        </button>
+      </div>
+
+      <div class="pill-group">
+        <button id="btnOpenTools" class="glass-pill" type="button">📄 Ảnh/PDF</button>
+        <button id="btnOpenSettings" class="glass-pill" type="button" aria-label="Cài đặt">⚙️</button>
+      </div>
+    </header>
+
+    <!-- Cụm chụp nhanh + Thẻ HUD đáp án nổi ở đáy -->
+    <section class="bottom-dock">
+      <div class="shutter-bar">
+        <button id="btnToggleAuto" class="shutter-side-btn" type="button">
+          <span id="autoBtnLabel">🔄 Quét tự động</span>
+        </button>
+
+        <button id="btnShutter" class="shutter-btn" type="button" aria-label="Chụp và tìm đáp án ngay">
+          <span class="shutter-inner" id="shutterInner">⚡</span>
+        </button>
+
+        <button id="btnZoomToggle" class="shutter-side-btn" type="button">
+          <span id="zoomBtnLabel">🔍 1.0x</span>
+        </button>
+      </div>
+
+      <div id="hudCard" class="hud-card">
+        <div id="hudGrabber" class="hud-grabber-row" title="Chạm để mở rộng hoặc thu gọn">
+          <div class="hud-grabber"></div>
+        </div>
+
+        <div id="hudSummary" class="hud-summary">
+          <div class="hud-meta-row">
+            <div id="hudBadges" class="hud-badges">
+              <span class="badge badge-neutral">Độc lập iOS · Ngưỡng ≥ 90%</span>
+            </div>
+            <span id="hudExpandLabel" class="hud-expand-label">Chi tiết ↑</span>
+          </div>
+
+          <div id="hudQuestionShort" class="hud-q-short">
+            Chưa quét câu nào — mở 📚 Nguồn để nạp file Excel/CSV lưu vào iPhone.
+          </div>
+
+          <div id="hudAnswerShort" class="hud-a-short">
+            Bấm ⚡ để chụp nhanh hoặc bật 🔄 Quét tự động
+          </div>
+
+          <div id="hudSubline" class="hud-subline">
+            <span id="hudMappingNote">Chống đảo đáp án tự động theo nội dung gốc</span>
+            <span id="hudTiming"></span>
+          </div>
+        </div>
+
+        <div id="hudDetails" class="hud-details hidden">
+          <div id="hudDetailContent"></div>
+          <div class="detail-box">
+            <div class="detail-title" style="display:flex; justify-content:space-between; align-items:center;">
+              <span>Lịch sử vừa quét</span>
+              <button id="btnClearHistory" class="btn btn-secondary btn-sm" type="button">Xóa</button>
+            </div>
+            <div id="hudHistoryList" class="list-stack" style="margin-top:6px;">
+              <div class="muted">Chưa có lịch sử quét.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- ==================== MODAL 1: KHO DỮ LIỆU NGUỒN (INDEXEDDB TRÊN IPHONE) ==================== -->
+  <div id="modalDatasets" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3>📚 Kho Dữ Liệu Nguồn (Lưu trên máy)</h3>
+        <button class="icon-close" data-close="modalDatasets" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="panel">
+          <div class="panel-title">
+            <span>Tải file Excel / CSV lưu vào App</span>
+            <div class="row">
+              <button id="btnDownloadSampleXlsx" class="btn btn-secondary btn-sm" type="button">⬇ Excel mẫu</button>
+              <button id="btnLoadSample" class="btn btn-success btn-sm" type="button">⚡ Nạp bộ mẫu</button>
+            </div>
+          </div>
+
+          <label class="dropzone" for="datasetFileInput">
+            <strong>📂 Chọn file Excel (.xlsx, .xls), CSV (.csv) hoặc JSON</strong>
+            <span>Dữ liệu được lưu bền vững ngay trong bộ nhớ máy (IndexedDB), dùng độc lập không cần máy tính</span>
+          </label>
+          <input id="datasetFileInput" type="file" accept=".xlsx,.xls,.xlsm,.csv,.tsv,.json" class="hidden" />
+
+          <div id="importPreviewBox" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
+            <div class="field">
+              <label for="importDatasetName">Tên bộ dữ liệu</label>
+              <input id="importDatasetName" class="input" type="text" placeholder="Ví dụ: Ôn thi Mạng Máy Tính" />
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="importQCol">Cột Câu hỏi</label>
+                <select id="importQCol" class="select"></select>
+              </div>
+              <div class="field">
+                <label for="importACol">Cột Đáp án đúng</label>
+                <select id="importACol" class="select"></select>
+              </div>
+            </div>
+            <div id="importDetectInfo" class="muted"></div>
+            <button id="btnConfirmImport" class="btn btn-primary" type="button">💾 Lưu vào bộ nhớ App</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">
+            <span>Bộ dữ liệu đang lưu trên thiết bị</span>
+            <span id="totalStoredLabel" class="muted">0 câu</span>
+          </div>
+          <div id="datasetList" class="list-stack">
+            <div class="muted">Chưa có bộ dữ liệu nào.</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title"><span>Tra nhanh câu hỏi trong kho nguồn</span></div>
+          <div class="row">
+            <input id="searchDbInput" class="input" type="search" placeholder="Nhập từ khóa câu hỏi hoặc đáp án..." />
+            <button id="btnSearchDb" class="btn btn-secondary" type="button">Tìm</button>
+          </div>
+          <div id="dbQuestionsList" class="list-stack"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 2: TẢI ẢNH, FILE PDF & TEST NHANH ==================== -->
+  <div id="modalTools" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3>📄 Tra Cứu Ảnh & File PDF</h3>
+        <button class="icon-close" data-close="modalTools" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="tabImage" type="button">🖼️ Tải Ảnh</button>
+          <button class="tab-btn" data-tab="tabPdf" type="button">📑 File PDF</button>
+          <button class="tab-btn" data-tab="tabTextTest" type="button">⌨️ Test Nhanh</button>
+        </div>
+
+        <!-- Tab 1: Upload Ảnh -->
+        <div id="tabImage" class="panel">
+          <div class="panel-title"><span>Tải ảnh chụp màn hình PC từ thư viện</span></div>
+          <label class="dropzone" for="uploadImageInput">
+            <strong>🖼️ Chọn ảnh từ Thư viện Ảnh iPhone / Tệp</strong>
+            <span>Tự động xóa sọc màn PC ngay trên máy, lọc chói và đối chiếu đáp án khớp ≥ 90%</span>
+          </label>
+          <input id="uploadImageInput" type="file" accept="image/*" class="hidden" />
+
+          <div class="switch-row">
+            <span>Chế độ ảnh chứa nhiều câu hỏi cùng lúc</span>
+            <input id="chkUploadMulti" type="checkbox" />
+          </div>
+
+          <div class="row-wrap">
+            <button id="btnPreviewDemoire" class="btn btn-secondary" type="button" disabled>✨ Xem xóa sọc Trước/Sau</button>
+            <button id="btnScanUploadedImg" class="btn btn-primary" type="button" disabled style="flex:1;">🔍 Quét & Tìm Đáp Án</button>
+          </div>
+
+          <div id="demoireCompareBox" class="hidden">
+            <div class="muted" id="demoireStatsText" style="margin-bottom:6px;"></div>
+            <div class="compare-grid">
+              <div>
+                <div class="muted" style="margin-bottom:4px;">Ảnh gốc</div>
+                <img id="imgBefore" alt="Ảnh gốc" />
+              </div>
+              <div>
+                <div class="muted" style="margin-bottom:4px;">Sau khi xóa sọc PC</div>
+                <img id="imgAfter" alt="Ảnh sau xóa sọc" />
+              </div>
+            </div>
+          </div>
+
+          <div id="uploadImageResults" class="list-stack"></div>
+        </div>
+
+        <!-- Tab 2: Upload PDF -->
+        <div id="tabPdf" class="panel hidden">
+          <div class="panel-title"><span>Tra cứu hàng loạt từ file PDF</span></div>
+          <label class="dropzone" for="uploadPdfInput">
+            <strong>📑 Chọn file PDF (.pdf)</strong>
+            <span>PDF văn bản chạy tức thì ngay trên iPhone (không tốn API); PDF scan tự chuyển AI Vision</span>
+          </label>
+          <input id="uploadPdfInput" type="file" accept=".pdf,application/pdf" class="hidden" />
+
+          <div class="row" style="justify-content:space-between;">
+            <span id="pdfFileName" class="muted">Chưa chọn file PDF</span>
+            <button id="btnScanPdf" class="btn btn-primary" type="button" disabled>🚀 Tra cứu PDF</button>
+          </div>
+
+          <div id="pdfSummaryBox" class="hidden item-card hit"></div>
+          <div id="pdfResultsList" class="list-stack"></div>
+        </div>
+
+        <!-- Tab 3: Test văn bản trực tiếp -->
+        <div id="tabTextTest" class="panel hidden">
+          <div class="panel-title">
+            <span>Kiểm thử thuật toán khớp ≥ 90% & chống đảo đáp án</span>
+            <button id="btnFillDemoTest" class="btn btn-secondary btn-sm" type="button">Điền câu thử</button>
+          </div>
+          <div class="field">
+            <label for="testQuestionInput">Nội dung câu hỏi (giả lập chữ đọc từ màn PC)</label>
+            <textarea id="testQuestionInput" class="textarea" rows="2" placeholder="Ví dụ: Câu 14: Giao thức nào hoạt động ở tầng Transport đảm bảo truyền dữ liệu tin cậy theo kết nối?"></textarea>
+          </div>
+          <div class="grid-2">
+            <input id="testOptA" class="input" placeholder="Đáp án A trên PC" />
+            <input id="testOptB" class="input" placeholder="Đáp án B trên PC" />
+            <input id="testOptC" class="input" placeholder="Đáp án C trên PC" />
+            <input id="testOptD" class="input" placeholder="Đáp án D trên PC" />
+          </div>
+          <button id="btnRunTextTest" class="btn btn-success" type="button">⚡ Tra cứu thử & đẩy lên HUD</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 3: CÀI ĐẶT AI VISION & QUÉT ==================== -->
+  <div id="modalSettings" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3>⚙️ Cài Đặt AI Vision & Quét PC</h3>
+        <button class="icon-close" data-close="modalSettings" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="panel">
+          <div class="panel-title">
+            <span>Cấu hình AI Vision (Gọi trực tiếp từ điện thoại)</span>
+            <span class="badge badge-success">Độc lập 100%</span>
+          </div>
+          <div class="muted">
+            API Key chỉ lưu trong máy của bạn, gửi trực tiếp tới Google Gemini / OpenAI mà không qua máy chủ trung gian.
+            Lấy Gemini API Key miễn phí tại <b>aistudio.google.com/apikey</b>.
+          </div>
+
+          <div class="field">
+            <label for="cfgProvider">Nhà cung cấp AI Vision</label>
+            <select id="cfgProvider" class="select">
+              <option value="gemini">Google Gemini (Khuyên dùng · Nhanh, hỗ trợ tốt nhất trên Safari iOS)</option>
+              <option value="openai">OpenAI (GPT-4o-mini / GPT-4o)</option>
+              <option value="custom">Endpoint tương thích OpenAI (OpenRouter / Groq / Custom)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="cfgApiKey">API Key</label>
+            <div class="row">
+              <input id="cfgApiKey" class="input" type="password" placeholder="Dán Gemini API Key hoặc OpenAI API Key..." />
+              <button id="btnToggleKeyVis" class="btn btn-secondary btn-sm" type="button">👁️</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="cfgModel">Model Vision</label>
+            <input id="cfgModel" class="input" type="text" placeholder="gemini-2.5-flash" />
+          </div>
+
+          <div id="cfgBaseUrlRow" class="field hidden">
+            <label for="cfgBaseUrl">Custom Base URL</label>
+            <input id="cfgBaseUrl" class="input" type="text" placeholder="https://api.openai.com/v1" />
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title"><span>Xử lý ảnh & Độ chính xác</span></div>
+
+          <div class="field">
+            <label for="cfgMinScore">Ngưỡng khớp câu hỏi tối thiểu: <strong id="cfgMinScoreVal">90%</strong></label>
+            <input id="cfgMinScore" type="range" min="80" max="98" step="1" value="90" />
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="cfgDemoireStrength">Mức xóa sọc màn PC</label>
+              <select id="cfgDemoireStrength" class="select">
+                <option value="standard">Chuẩn (Khuyên dùng)</option>
+                <option value="strong">Mạnh (Sọc dày/chói)</option>
+                <option value="light">Nhẹ (Màn hình nét)</option>
+                <option value="off">Tắt lọc sọc</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cfgAutoInterval">Chu kỳ Quét liên tục</label>
+              <select id="cfgAutoInterval" class="select">
+                <option value="1500">1.5 giây (Nhanh)</option>
+                <option value="2200" selected>2.2 giây (Cân bằng)</option>
+                <option value="3500">3.5 giây (Tiết kiệm)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="switch-row">
+            <span>Chỉ quét Auto khi khung hình đổi sang câu mới</span>
+            <input id="cfgSmartMotion" type="checkbox" checked />
+          </div>
+
+          <div class="switch-row">
+            <span>Hiện ảnh sau khi xóa sọc trong mục Chi tiết HUD</span>
+            <input id="cfgReturnCleaned" type="checkbox" />
+          </div>
+
+          <button id="btnSaveSettings" class="btn btn-primary" type="button">💾 Lưu cài đặt</button>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title"><span>📱 Cài thành App trên iPhone (Safari)</span></div>
+          <div class="muted">
+            Mở đường link GitHub Pages bằng <b>Safari</b> trên iPhone → bấm nút <b>Chia sẻ (Share)</b> ở thanh dưới → chọn <b>Thêm vào Màn hình chính (Add to Home Screen)</b>. Sau đó bạn có thể dùng độc lập hoàn toàn bằng Wi-Fi hoặc 4G/5G mà không cần mở máy tính.
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

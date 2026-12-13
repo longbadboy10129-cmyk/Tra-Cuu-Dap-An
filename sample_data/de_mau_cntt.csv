@@ -1,0 +1,9 @@
+Câu hỏi,A,B,C,D,Đáp án đúng,Giải thích
+Giao thức nào hoạt động ở tầng Transport đảm bảo truyền dữ liệu tin cậy theo kết nối?,TCP (Transmission Control Protocol),UDP (User Datagram Protocol),ICMP (Internet Control Message Protocol),ARP (Address Resolution Protocol),A,TCP thiết lập bắt tay 3 bước và đảm bảo độ tin cậy gói tin.
+Trong cơ sở dữ liệu quan hệ khóa ngoại (Foreign Key) dùng để làm gì?,Tăng tốc độ bộ nhớ đệm RAM,Mã hóa dữ liệu bảng,Liên kết hai bảng và đảm bảo toàn vẹn tham chiếu,Xóa tự động các hàng trùng lặp,C,Khóa ngoại tham chiếu tới khóa chính của bảng khác.
+Mô hình tham chiếu OSI gồm bao nhiêu tầng và tầng thấp nhất là tầng nào?,5 tầng thấp nhất là tầng mạng,7 tầng thấp nhất là tầng vật lý (Physical),4 tầng thấp nhất là tầng liên kết,7 tầng thấp nhất là tầng ứng dụng,B,OSI gồm 7 tầng từ Physical đến Application.
+Địa chỉ IPv4 có độ dài bao nhiêu bit?,16 bit,64 bit,128 bit,32 bit (chia làm 4 octet),D,IPv4 dài 32 bit còn IPv6 dài 128 bit.
+Chu kỳ sống của phần mềm theo mô hình thác nước (Waterfall) có đặc điểm nổi bật nào?,Thực hiện tuần tự từng giai đoạn rõ ràng xong bước trước mới sang bước sau,Bỏ qua hoàn toàn giai đoạn kiểm thử,Không cần thu thập yêu cầu ban đầu,Chỉ áp dụng cho ứng dụng trò chơi,A,Waterfall đi theo luồng tuyến tính.
+Trong cấu trúc dữ liệu ngăn xếp (Stack) hoạt động theo nguyên tắc nào?,FIFO (Vào trước ra trước),LIFO (Vào sau ra trước),Truy cập ngẫu nhiên theo chỉ số bất kỳ,Sắp xếp tăng dần tự động,B,Stack tuân theo nguyên lý Last-In First-Out.
+Lệnh SQL nào dùng để lọc kết quả sau khi đã gom nhóm bằng GROUP BY?,WHERE,ORDER BY,HAVING,DISTINCT,C,HAVING lọc dữ liệu sau GROUP BY.
+Giao thức HTTPS sử dụng cổng mặc định nào trên máy chủ web?,Cổng 21,Cổng 80,Cổng 22,Cổng 443,D,HTTPS mặc định sử dụng cổng 443.
