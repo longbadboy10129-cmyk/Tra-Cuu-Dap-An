@@ -1,6 +1,9 @@
 /**
  * Lưu trữ cục bộ bền vững trên bộ nhớ iPhone/Android bằng IndexedDB.
- * Hỗ trợ đọc/lưu nhiều bộ đề và tự động lọc & gộp câu trùng nhau cả câu hỏi lẫn đáp án giữa các file.
+ * Hỗ trợ gộp trùng thông minh:
+ * - Gộp các câu trùng cả câu hỏi lẫn đáp án (đồng thời gộp bản thiếu phương án nhiễu vào bản đầy đủ 4 phương án A/B/C/D).
+ * - KHÔNG gộp nhầm các câu có cùng câu hỏi và cùng đáp án dạng "Cả 2 ý đúng" / "Tất cả các ý đều đúng"
+ *   nhưng nội dung các phương án A/B/C khác nhau!
  */
 
 import { cleanOptionPrefix, normalizeText } from './matcher.js';
@@ -48,39 +51,95 @@ function txDone(tx) {
   });
 }
 
-export function buildDedupKey(questionText, answerText, normalizedQuestion = '') {
+function getNormalizedOptionSet(options) {
+  const set = new Set();
+  if (!options || typeof options !== 'object') return set;
+  for (const val of Object.values(options)) {
+    const norm = normalizeText(cleanOptionPrefix(String(val || '')), false);
+    if (norm) set.add(norm);
+  }
+  return set;
+}
+
+function isOptionSetCompatibleForMerge(optsA, optsB) {
+  const setA = getNormalizedOptionSet(optsA);
+  const setB = getNormalizedOptionSet(optsB);
+  // Nếu 1 trong 2 bên thiếu phương án nhiễu (<= 1 phương án, ví dụ sheet thành phần chỉ ghi đáp án đúng)
+  // thì cho phép gộp vào bản đầy đủ 4 phương án A/B/C/D.
+  if (setA.size <= 1 || setB.size <= 1) {
+    return true;
+  }
+
+  // Cả 2 bên đều có >= 2 phương án: kiểm tra mức trùng lặp của tập phương án
+  // (ngăn gộp nhầm 2 biến thể cùng câu hỏi & cùng đáp án "Cả 2 ý đúng" nhưng khác nội dung A/B/C)
+  let overlap = 0;
+  for (const v of setA) {
+    if (setB.has(v)) overlap++;
+  }
+  const minSize = Math.min(setA.size, setB.size);
+  return overlap / minSize >= 0.75;
+}
+
+export function buildBaseDedupKey(questionText, answerText, normalizedQuestion = '') {
   const qNorm = normalizedQuestion || normalizeText(questionText || '');
   const aNorm = normalizeText(cleanOptionPrefix(answerText || ''), false);
   return `${qNorm}|||${aNorm}`;
 }
 
-/**
- * Gộp thông tin bổ sung (options A/B/C/D, original_label, explanation) từ bản trùng vào bản chính.
- * Trả về true nếu bản chính có cập nhật thêm thông tin mới.
- */
 function mergeQuestionMetadata(target, incoming) {
   let changed = false;
   const targetOpts = target.options || {};
   const incomingOpts = incoming.options || {};
-  if (Object.keys(incomingOpts).length > Object.keys(targetOpts).length) {
-    target.options = { ...targetOpts, ...incomingOpts };
+  const targetOptCount = Object.keys(targetOpts).length;
+  const incomingOptCount = Object.keys(incomingOpts).length;
+
+  if (incomingOptCount > targetOptCount) {
+    // Nếu bản cũ chỉ có <= 1 phương án (thiếu đáp án nhiễu), thay bằng bộ phương án đầy đủ và đồng bộ lại nhãn gốc
+    if (targetOptCount <= 1) {
+      target.options = { ...incomingOpts };
+      if (incoming.original_label && target.original_label !== incoming.original_label) {
+        target.original_label = incoming.original_label;
+      }
+    } else {
+      target.options = { ...targetOpts, ...incomingOpts };
+    }
     changed = true;
   }
   if (!target.original_label && incoming.original_label) {
     target.original_label = incoming.original_label;
     changed = true;
   }
-  if ((!target.explanation || incoming.explanation.length > target.explanation.length) && incoming.explanation) {
+  if (incoming.explanation && (!target.explanation || incoming.explanation.length > target.explanation.length)) {
     target.explanation = incoming.explanation;
+    changed = true;
+  }
+  if (!target.sheet_name && incoming.sheet_name) {
+    target.sheet_name = incoming.sheet_name;
     changed = true;
   }
   return changed;
 }
 
+function findMatchingBucketRecord(bucketsMap, item) {
+  const baseKey = buildBaseDedupKey(item.question_text, item.answer_text, item.normalized_question);
+  const bucket = bucketsMap.get(baseKey);
+  if (!bucket) return null;
+  for (const rec of bucket) {
+    if (isOptionSetCompatibleForMerge(rec.options, item.options)) {
+      return rec;
+    }
+  }
+  return null;
+}
+
+function addToBucket(bucketsMap, rec) {
+  const baseKey = buildBaseDedupKey(rec.question_text, rec.answer_text, rec.normalized_question);
+  if (!bucketsMap.has(baseKey)) bucketsMap.set(baseKey, []);
+  bucketsMap.get(baseKey).push(rec);
+}
+
 /**
- * Lưu bộ dữ liệu mới và tự động lọc/gộp các câu trùng cả câu hỏi lẫn đáp án:
- * - Gộp trùng giữa các sheet trong cùng file.
- * - Gộp trùng với toàn bộ câu hỏi đã lưu từ các file trước đó trong kho.
+ * Lưu bộ dữ liệu mới và tự động lọc/gộp các câu trùng cả câu hỏi lẫn đáp án (và tương thích bộ phương án).
  */
 export async function createDatasetWithQuestions(name, sourceFilename, questions, options = {}) {
   const deduplicateWithExisting = options.deduplicate !== false;
@@ -90,48 +149,47 @@ export async function createDatasetWithQuestions(name, sourceFilename, questions
   const qStore = tx.objectStore('questions');
   const now = new Date().toISOString();
 
-  // 1. Lập chỉ mục toàn bộ câu hỏi đang có trong kho để gộp trùng giữa các file
-  const existingMap = new Map();
+  const existingBuckets = new Map();
   if (deduplicateWithExisting) {
     const existingQs = await reqToPromise(qStore.getAll());
     for (const eq of existingQs) {
-      const key = buildDedupKey(eq.question_text, eq.answer_text, eq.normalized_question);
-      if (!existingMap.has(key)) {
-        existingMap.set(key, eq);
-      }
+      addToBucket(existingBuckets, eq);
     }
   }
 
-  // 2. Gộp trùng trong file mới và đối chiếu với kho hiện có
-  const newUniqueMap = new Map();
+  const newBuckets = new Map();
+  const finalNewItems = [];
   let mergedInFile = 0;
   let mergedWithExisting = 0;
 
   for (const item of questions) {
-    const key = buildDedupKey(item.question_text, item.answer_text, item.normalized_question);
-    if (!key || key === '|||') continue;
+    const baseKey = buildBaseDedupKey(item.question_text, item.answer_text, item.normalized_question);
+    if (!baseKey || baseKey === '|||') continue;
 
-    if (deduplicateWithExisting && existingMap.has(key)) {
-      const existingRec = existingMap.get(key);
-      if (mergeQuestionMetadata(existingRec, item)) {
-        qStore.put(existingRec);
+    if (deduplicateWithExisting) {
+      const existingRec = findMatchingBucketRecord(existingBuckets, item);
+      if (existingRec) {
+        if (mergeQuestionMetadata(existingRec, item)) {
+          qStore.put(existingRec);
+        }
+        mergedWithExisting++;
+        continue;
       }
-      mergedWithExisting++;
-      continue;
     }
 
-    if (newUniqueMap.has(key)) {
-      mergeQuestionMetadata(newUniqueMap.get(key), item);
+    const dupInFile = findMatchingBucketRecord(newBuckets, item);
+    if (dupInFile) {
+      mergeQuestionMetadata(dupInFile, item);
       mergedInFile++;
       continue;
     }
 
-    newUniqueMap.set(key, { ...item });
+    const clone = { ...item };
+    addToBucket(newBuckets, clone);
+    finalNewItems.push(clone);
   }
 
-  const finalNewItems = Array.from(newUniqueMap.values());
   let dsId = null;
-
   if (finalNewItems.length > 0) {
     dsId = await reqToPromise(
       dsStore.add({
@@ -168,9 +226,6 @@ export async function createDatasetWithQuestions(name, sourceFilename, questions
   };
 }
 
-/**
- * Quét toàn bộ kho dữ liệu hiện có trên máy và gộp sạch mọi câu trùng cả câu hỏi lẫn đáp án.
- */
 export async function deduplicateAllStoredQuestions() {
   const db = await openDB();
   const tx = db.transaction(['datasets', 'questions'], 'readwrite');
@@ -180,26 +235,26 @@ export async function deduplicateAllStoredQuestions() {
   const allDatasets = await reqToPromise(dsStore.getAll());
   const allQuestions = await reqToPromise(qStore.getAll());
 
-  const keptMap = new Map();
+  const keptBuckets = new Map();
+  const keptList = [];
   let removedCount = 0;
 
   for (const q of allQuestions) {
-    const key = buildDedupKey(q.question_text, q.answer_text, q.normalized_question);
-    if (keptMap.has(key)) {
-      const primary = keptMap.get(key);
-      if (mergeQuestionMetadata(primary, q)) {
-        qStore.put(primary);
+    const existing = findMatchingBucketRecord(keptBuckets, q);
+    if (existing) {
+      if (mergeQuestionMetadata(existing, q)) {
+        qStore.put(existing);
       }
       qStore.delete(q.id);
       removedCount++;
     } else {
-      keptMap.set(key, q);
+      addToBucket(keptBuckets, q);
+      keptList.push(q);
     }
   }
 
-  // Cập nhật lại số câu còn lại của từng bộ dữ liệu (xóa bộ dữ liệu rỗng nếu tất cả câu đã bị gộp)
   const countByDs = new Map();
-  for (const q of keptMap.values()) {
+  for (const q of keptList) {
     countByDs.set(q.dataset_id, (countByDs.get(q.dataset_id) || 0) + 1);
   }
 
@@ -218,7 +273,7 @@ export async function deduplicateAllStoredQuestions() {
   await txDone(tx);
   return {
     removed_duplicates: removedCount,
-    remaining_questions: keptMap.size,
+    remaining_questions: keptList.length,
     removed_empty_datasets: removedEmptyDatasets,
   };
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pc-answer-scanner-ios-v6';
+const CACHE_NAME = 'pc-answer-scanner-ios-v7';
 const ASSETS = [
   './',
   './index.html',

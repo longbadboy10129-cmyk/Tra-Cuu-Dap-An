@@ -1,11 +1,12 @@
 /**
- * Động cơ chuẩn hóa tiếng Việt, so khớp câu hỏi >= 90%, chống đảo đáp án và rút gọn phần đầu.
- * Chạy 100% trên thiết bị iPhone/Android (< 10ms).
+ * Động cơ chuẩn hóa tiếng Việt, so khớp câu hỏi >= 90%, phân biệt các biến thể cùng đề bài
+ * bằng bộ 4 phương án A/B/C/D, chống đảo đáp án và rút gọn phần đầu.
  */
 
 const QUESTION_PREFIX_RE = /^\s*(?:câu(?:\s*hỏi)?|question|bài|q|cau)\s*#?\s*\d+\s*[:.\-)\]]*\s*/i;
 const NUMERIC_PREFIX_RE = /^\s*(?:\[\s*\d+\s*]|\(\s*\d+\s*\)|\d+\s*[.:)\-])\s*/;
 const OPTION_PREFIX_RE = /^\s*([A-Fa-f])\s*[.:)\-]\s*/;
+const GENERIC_OPT_RE = /^(?:cả\s*[234]\s*(?:ý|đáp\s*án|phương\s*án)|tất\s*cả\s*(?:các)?\s*(?:ý|đáp\s*án|phương\s*án|hành\s*vi)|cả\s*a\s*(?:và|,)?\s*b|không\s*có\s*ý\s*nào)/i;
 
 export function stripAccents(text) {
   return String(text || '')
@@ -115,6 +116,20 @@ function partialRatio(a, b) {
   return best;
 }
 
+function optionTextSimilarity(normA, asciiA, normB, asciiB) {
+  if (!normA || !normB) return 0;
+  if (normA === normB) return 100;
+  const rFull = seqRatio(normA, normB);
+  const rTok = tokenSortRatio(normA, normB);
+  const rAsc = seqRatio(asciiA, asciiB);
+  let score = 0.55 * rFull + 0.25 * rTok + 0.2 * rAsc;
+  if (Math.min(normA.length, normB.length) >= 12) {
+    const pSc = partialRatio(normA, normB);
+    if (pSc >= 92) score = Math.max(score, pSc * 0.94);
+  }
+  return score;
+}
+
 export function computeQuestionSimilarity(scannedNorm, dbNorm) {
   if (!scannedNorm || !dbNorm) return 0;
   if (scannedNorm === dbNorm) return 100;
@@ -123,7 +138,6 @@ export function computeQuestionSimilarity(scannedNorm, dbNorm) {
   const lenD = dbNorm.length;
   const lenRatio = Math.min(lenS, lenD) / Math.max(lenS, lenD);
 
-  // Lọc nhanh nếu độ dài quá chênh lệch
   if (lenRatio < 0.35 && lenS < 22) return 0;
 
   const rExact = seqRatio(scannedNorm, dbNorm);
@@ -146,6 +160,53 @@ export function computeQuestionSimilarity(scannedNorm, dbNorm) {
   }
 
   return Math.round(baseScore * 100) / 100;
+}
+
+/**
+ * Chấm độ khớp giữa toàn bộ tập phương án trên màn hình PC với bộ phương án gốc của 1 câu trong kho.
+ * Giúp phân biệt chính xác 100% khi có nhiều câu cùng y hệt đề bài (như 12 câu "Đặt và tháo nối đất...").
+ */
+function computeOptionSetOverlap(scannedOptions, dbOptions, dbAnswerText) {
+  const pcVals = Object.values(scannedOptions || {})
+    .map((v) => cleanOptionPrefix(String(v || '')))
+    .filter(Boolean);
+  if (!pcVals.length) return 0;
+
+  const dbValsRaw = Object.values(dbOptions || {})
+    .map((v) => cleanOptionPrefix(String(v || '')))
+    .filter(Boolean);
+  const cleanAns = cleanOptionPrefix(String(dbAnswerText || ''));
+  if (cleanAns && !dbValsRaw.includes(cleanAns)) {
+    dbValsRaw.push(cleanAns);
+  }
+  if (!dbValsRaw.length) return 0;
+
+  const dbNorms = dbValsRaw.map((t) => {
+    const norm = normalizeText(t, false);
+    return { norm, ascii: stripAccents(norm), generic: GENERIC_OPT_RE.test(t) };
+  });
+
+  let weightedSum = 0;
+  let totalWeight = 0;
+
+  for (const pcRaw of pcVals) {
+    const pcNorm = normalizeText(pcRaw, false);
+    if (!pcNorm) continue;
+    const pcAscii = stripAccents(pcNorm);
+    const isGeneric = GENERIC_OPT_RE.test(pcRaw);
+    // Phương án có nội dung cụ thể có trọng số gấp 3 lần câu chung chung ("Cả 2 ý đúng", "Tất cả đều đúng")
+    const weight = isGeneric ? 0.45 : 1.5;
+
+    let best = 0;
+    for (const d of dbNorms) {
+      const sc = optionTextSimilarity(pcNorm, pcAscii, d.norm, d.ascii);
+      if (sc > best) best = sc;
+    }
+    weightedSum += best * weight;
+    totalWeight += weight;
+  }
+
+  return totalWeight > 0 ? Math.round((weightedSum / totalWeight) * 100) / 100 : 0;
 }
 
 export function resolveShuffledAnswer(correctAnswerText, originalLabel, scannedOptions) {
@@ -175,16 +236,7 @@ export function resolveShuffledAnswer(correctAnswerText, originalLabel, scannedO
     const optNorm = normalizeText(optClean, false);
     if (!optNorm) continue;
 
-    const rFull = seqRatio(normCorrect, optNorm);
-    const rTok = tokenSortRatio(normCorrect, optNorm);
-    const rAsc = seqRatio(asciiCorrect, stripAccents(optNorm));
-    let score = 0.55 * rFull + 0.25 * rTok + 0.2 * rAsc;
-
-    if (Math.min(normCorrect.length, optNorm.length) >= 8) {
-      const pSc = partialRatio(normCorrect, optNorm);
-      if (pSc >= 92) score = Math.max(score, pSc * 0.94);
-    }
-
+    const score = optionTextSimilarity(normCorrect, asciiCorrect, optNorm, stripAccents(optNorm));
     if (score > bestScore) {
       bestScore = score;
       bestLetter = letter;
@@ -219,9 +271,10 @@ export function resolveShuffledAnswer(correctAnswerText, originalLabel, scannedO
   };
 }
 
-export function matchQuestion(scannedQuestion, dbQuestions, scannedOptions = {}, minScore = 90, topK = 3) {
+export function matchQuestion(scannedQuestion, dbQuestions, scannedOptions = {}, minScore = 90, topK = 5) {
   const scannedClean = cleanQuestionPrefix(scannedQuestion);
   const scannedNorm = normalizeText(scannedClean, false);
+  const hasScannedOptions = Boolean(scannedOptions && Object.keys(scannedOptions).length > 0);
 
   if (!scannedNorm) {
     return {
@@ -231,6 +284,7 @@ export function matchQuestion(scannedQuestion, dbQuestions, scannedOptions = {},
       scanned_question: scannedQuestion || '',
       scanned_question_short: '',
       scanned_options: scannedOptions || {},
+      same_question_variants: 0,
       result: null,
       candidates: [],
       message: 'Chưa đọc được nội dung câu hỏi từ ảnh.',
@@ -245,6 +299,7 @@ export function matchQuestion(scannedQuestion, dbQuestions, scannedOptions = {},
       scanned_question: scannedQuestion || '',
       scanned_question_short: shortenHead(scannedClean, 68),
       scanned_options: scannedOptions || {},
+      same_question_variants: 0,
       result: null,
       candidates: [],
       message: 'Kho dữ liệu nguồn trên máy đang trống. Hãy mở 📚 Nguồn để tải file Excel/CSV.',
@@ -253,49 +308,82 @@ export function matchQuestion(scannedQuestion, dbQuestions, scannedOptions = {},
 
   const scored = dbQuestions.map((item) => {
     const dbNorm = item.normalized_question || normalizeText(item.question_text || '');
-    return { score: computeQuestionSimilarity(scannedNorm, dbNorm), item };
+    const qScore = computeQuestionSimilarity(scannedNorm, dbNorm);
+    return { qScore, item };
   });
 
-  scored.sort((a, b) => b.score - a.score);
-  const topItems = scored.slice(0, topK);
-  const bestScore = topItems[0].score;
-  const isMatched = bestScore >= Number(minScore);
+  scored.sort((a, b) => b.qScore - a.qScore);
+  const bestQScore = scored[0].qScore;
+  const isMatched = bestQScore >= Number(minScore);
 
-  const candidates = topItems.map(({ score, item }) => {
+  // Lấy toàn bộ các biến thể cùng câu hỏi đạt >= minScore (tối đa 30 biến thể) để so khớp bộ 4 đáp án A/B/C/D!
+  const matchedPool = isMatched
+    ? scored.filter((x) => x.qScore >= Math.max(Number(minScore), bestQScore - 3.5)).slice(0, 30)
+    : scored.slice(0, topK);
+
+  const sameQuestionVariants = isMatched ? matchedPool.length : 0;
+
+  const rankedPool = matchedPool.map(({ qScore, item }) => {
     const qFull = cleanQuestionPrefix(item.question_text);
     const aFull = cleanOptionPrefix(item.answer_text);
     const shuffleInfo = resolveShuffledAnswer(aFull, item.original_label || '', scannedOptions);
+    const optOverlap = hasScannedOptions ? computeOptionSetOverlap(scannedOptions, item.options, aFull) : 0;
+
+    // Điểm xếp hạng tổng hợp: ưu tiên khớp câu hỏi cao + khớp toàn bộ tập 4 phương án + đáp án đúng có mặt trên PC
+    const compositeRank = hasScannedOptions
+      ? qScore * 0.45 + optOverlap * 0.42 + shuffleInfo.option_match_score * 0.13
+      : qScore;
+
+    let mappingNote = shuffleInfo.mapping_note;
+    if (sameQuestionVariants > 1) {
+      if (hasScannedOptions) {
+        mappingNote = `${shuffleInfo.mapping_note} · Khớp bộ đáp án ${Math.round(optOverlap)}% (1/${sameQuestionVariants} biến thể)`;
+      } else {
+        mappingNote = `⚠ Có ${sameQuestionVariants} câu cùng đề bài — đưa thêm A/B/C/D vào khung để chọn chuẩn 100%!`;
+      }
+    }
+
     return {
-      id: item.id,
-      dataset_id: item.dataset_id,
-      dataset_name: item.dataset_name || '',
-      score: Math.round(score * 100) / 100,
-      question_full: item.question_text,
-      question_short: shortenHead(qFull, 66),
-      answer_full: aFull,
-      answer_short: shortenHead(aFull, 68),
-      original_label: shuffleInfo.original_label,
-      pc_option_letter: shuffleInfo.pc_option_letter,
-      pc_option_text: shuffleInfo.pc_option_text,
-      option_match_score: shuffleInfo.option_match_score,
-      is_shuffled: shuffleInfo.is_shuffled,
-      mapping_note: shuffleInfo.mapping_note,
-      options: item.options || {},
-      explanation: item.explanation || '',
+      compositeRank,
+      optOverlap,
+      formatted: {
+        id: item.id,
+        dataset_id: item.dataset_id,
+        dataset_name: item.dataset_name || '',
+        sheet_name: item.sheet_name || '',
+        score: Math.round(qScore * 100) / 100,
+        option_set_score: optOverlap,
+        question_full: item.question_text,
+        question_short: shortenHead(qFull, 66),
+        answer_full: aFull,
+        answer_short: shortenHead(aFull, 68),
+        original_label: shuffleInfo.original_label,
+        pc_option_letter: shuffleInfo.pc_option_letter,
+        pc_option_text: shuffleInfo.pc_option_text,
+        option_match_score: shuffleInfo.option_match_score,
+        is_shuffled: shuffleInfo.is_shuffled,
+        mapping_note: mappingNote,
+        options: item.options || {},
+        explanation: item.explanation || '',
+      },
     };
   });
+
+  rankedPool.sort((a, b) => b.compositeRank - a.compositeRank);
+  const candidates = rankedPool.slice(0, topK).map((x) => x.formatted);
 
   return {
     matched: isMatched,
     min_score: Number(minScore),
-    best_score: Math.round(bestScore * 100) / 100,
+    best_score: Math.round(bestQScore * 100) / 100,
+    same_question_variants: sameQuestionVariants,
     scanned_question: scannedQuestion || '',
     scanned_question_short: shortenHead(scannedClean, 68),
     scanned_options: scannedOptions || {},
     result: isMatched ? candidates[0] : null,
     candidates,
     message: isMatched
-      ? `Đã tìm thấy đáp án khớp ${Math.round(bestScore * 10) / 10}%`
-      : `Không có câu nào khớp ≥ ${Math.round(minScore)}% (cao nhất: ${Math.round(bestScore * 10) / 10}%)`,
+      ? `Đã tìm thấy đáp án khớp ${Math.round(bestQScore * 10) / 10}%`
+      : `Không có câu nào khớp ≥ ${Math.round(minScore)}% (cao nhất: ${Math.round(bestQScore * 10) / 10}%)`,
   };
 }

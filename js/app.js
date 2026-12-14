@@ -388,7 +388,7 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
       };
     }
 
-    const matchRes = matchQuestion(visionRes.question, dbQuestions, visionRes.options || {}, minScore, 3);
+    const matchRes = matchQuestion(visionRes.question, dbQuestions, visionRes.options || {}, minScore, 5);
     if (visionRes.question) {
       const r = matchRes.result;
       await recordScanHistory({
@@ -571,6 +571,15 @@ function renderHudResult(data) {
       badgeHtml.push(`<span class="badge badge-pc-letter">PC: CHỌN ${escapeHtml(r.pc_option_letter)}</span>`);
     }
     badgeHtml.push(`<span class="badge badge-success">✓ ${seqTag}Khớp ${Math.round(r.score)}%</span>`);
+    if (data.same_question_variants > 1) {
+      const hasPcOpts = Object.keys(data.scanned_options || {}).length > 0;
+      if (hasPcOpts) {
+        const optCls = (r.option_set_score || 0) >= 65 ? 'badge-success' : 'badge-shuffle';
+        badgeHtml.push(`<span class="badge ${optCls}">🧩 Bộ A-D ${Math.round(r.option_set_score || 0)}%</span>`);
+      } else {
+        badgeHtml.push(`<span class="badge badge-shuffle">⚠ ${data.same_question_variants} biến thể</span>`);
+      }
+    }
     if (r.is_shuffled) {
       badgeHtml.push(`<span class="badge badge-shuffle">🔀 Đã đảo (gốc ${escapeHtml(r.original_label)})</span>`);
     } else if (r.original_label && r.pc_option_letter) {
@@ -584,6 +593,8 @@ function renderHudResult(data) {
 
     const pcOpts = data.scanned_options || {};
     const pcOptKeys = Object.keys(pcOpts);
+    const dbOpts = r.options || {};
+    const dbOptKeys = Object.keys(dbOpts);
     const optsHtml =
       pcOptKeys.length > 0
         ? `<div class="detail-box">
@@ -599,11 +610,50 @@ function renderHudResult(data) {
                  .join('')}
              </div>
            </div>`
-        : '';
+        : dbOptKeys.length > 0
+          ? `<div class="detail-box">
+               <div class="detail-title">Các phương án gốc trong kho</div>
+               <div class="option-grid">
+                 ${dbOptKeys
+                   .map(
+                     (k) => `<div class="opt-row ${k === r.original_label ? 'is-correct' : ''}">
+                       <strong>${escapeHtml(k)}.</strong>
+                       <span>${escapeHtml(dbOpts[k])}</span>
+                     </div>`
+                   )
+                   .join('')}
+               </div>
+             </div>`
+          : '';
+
+    const otherVariants = data.same_question_variants > 1 ? (data.candidates || []).slice(1) : [];
+    const variantsHtml = otherVariants.length
+      ? `<div class="detail-box" style="border-color: rgba(245,158,11,0.45);">
+           <div class="detail-title" style="color: #fcd34d;">Các biến thể khác cùng đề bài (${data.same_question_variants} biến thể trong kho)</div>
+           <div class="list-stack" style="margin-top:6px;">
+             ${otherVariants
+               .map((v, idx) => {
+                 const vOpts = Object.entries(v.options || {})
+                   .map(([k, val]) => `${k}. ${val}`)
+                   .join(' · ');
+                 return `
+                 <div class="item-card" style="padding:8px 10px;">
+                   <div class="row-wrap" style="justify-content:space-between;">
+                     <span class="badge badge-neutral">Biến thể #${idx + 2}${pcOptKeys.length ? ` · Bộ A-D ${Math.round(v.option_set_score || 0)}%` : ''}</span>
+                     <span class="muted">${escapeHtml(v.sheet_name || v.dataset_name || '')}</span>
+                   </div>
+                   <div style="font-size:13px; font-weight:700; color:#fde68a;">✔ ${escapeHtml(v.answer_full)}</div>
+                   ${vOpts ? `<div class="muted" style="font-size:11.5px;">${escapeHtml(vOpts)}</div>` : ''}
+                 </div>`;
+               })
+               .join('')}
+           </div>
+         </div>`
+      : '';
 
     detailContent.innerHTML = `
       <div class="detail-box">
-        <div class="detail-title">Câu hỏi gốc trong kho (${escapeHtml(r.dataset_name)})</div>
+        <div class="detail-title">Câu hỏi gốc trong kho (${escapeHtml(r.dataset_name)}${r.sheet_name ? ` · ${escapeHtml(r.sheet_name)}` : ''})</div>
         <div style="font-size:13px;">${escapeHtml(r.question_full)}</div>
       </div>
       <div class="detail-box" style="border-color: rgba(52,211,153,0.45);">
@@ -612,6 +662,7 @@ function renderHudResult(data) {
         ${r.explanation ? `<div class="muted" style="margin-top:6px;">💡 ${escapeHtml(r.explanation)}</div>` : ''}
       </div>
       ${optsHtml}
+      ${variantsHtml}
       ${
         data.cleaned_image_url
           ? `<div class="detail-box">
@@ -795,23 +846,57 @@ function renderImportSamplePreview(samples) {
   box.innerHTML =
     `<div class="muted" style="font-weight:700; color:#93c5fd;">Xem trước ${samples.length} câu đầu sẽ được lưu (kiểm tra xem đúng cột Câu hỏi & Đáp án chưa):</div>` +
     samples
-      .map(
-        (s, i) => `
+      .map((s, i) => {
+        const optKeys = Object.keys(s.options || {});
+        const metaParts = [];
+        if (s.sheet_name) metaParts.push(s.sheet_name);
+        if (optKeys.length) metaParts.push(`A-D: ${optKeys.join('/')}`);
+        const metaNote = metaParts.length ? ` <span class="muted">(${escapeHtml(metaParts.join(' · '))})</span>` : '';
+        return `
       <div class="item-card" style="padding:8px 10px;">
-        <div style="font-size:12px;"><b>Hỏi ${i + 1}:</b> ${escapeHtml(s.question_text)}</div>
+        <div style="font-size:12px;"><b>Hỏi ${i + 1}:</b> ${escapeHtml(s.question_text)}${metaNote}</div>
         <div style="font-size:12.5px; font-weight:700; color:var(--success-bright);">✔ Đáp án: ${escapeHtml(s.answer_text)}</div>
-      </div>`
-      )
+      </div>`;
+      })
       .join('');
 }
 
 async function refreshImportPreviewOnColChange() {
   if (!state.selectedImportFile || state.selectedImportFile.name.toLowerCase().endsWith('.json')) return;
   try {
+    const sheetSel = document.getElementById('importSheetSelect');
     const info = await previewSourceFile(state.selectedImportFile, {
+      sheetName: sheetSel ? sheetSel.value : 'ALL',
       questionCol: document.getElementById('importQCol').value,
       answerCol: document.getElementById('importACol').value,
     });
+    renderImportSamplePreview(info.sample_preview || []);
+  } catch {}
+}
+
+async function handleImportSheetChange() {
+  if (!state.selectedImportFile || state.selectedImportFile.name.toLowerCase().endsWith('.json')) return;
+  try {
+    const sheetSel = document.getElementById('importSheetSelect');
+    const selectedSheet = sheetSel ? sheetSel.value : 'ALL';
+    const info = await previewSourceFile(state.selectedImportFile, { sheetName: selectedSheet });
+    const headers = info.headers || [];
+    const isAllMulti = selectedSheet === 'ALL' && (info.sheets || []).length > 1;
+    const colOptionsHtml =
+      (isAllMulti ? '<option value="auto">✨ Tự động nhận diện riêng từng sheet (Khuyên dùng)</option>' : '') +
+      headers.map((h, i) => `<option value="${i}">Cột ${i + 1}: ${escapeHtml(h)}</option>`).join('');
+
+    const qSel = document.getElementById('importQCol');
+    const aSel = document.getElementById('importACol');
+    qSel.innerHTML = colOptionsHtml;
+    aSel.innerHTML = colOptionsHtml;
+    if (isAllMulti) {
+      qSel.value = 'auto';
+      aSel.value = 'auto';
+    } else {
+      qSel.value = String(info.question_col ?? 0);
+      aSel.value = String(info.answer_col ?? 1);
+    }
     renderImportSamplePreview(info.sample_preview || []);
   } catch {}
 }
@@ -869,9 +954,13 @@ async function handleSelectImportFile(file) {
 
     const optKeys = Object.keys(info.option_cols || {});
     const sheetNamesText = multiSheet ? ` · Các sheet: ${sheets.map((s) => `${s.name} (${s.total_rows})`).join(', ')}` : '';
+    const skippedNote =
+      info.skipped_sheets > 0
+        ? ` · Tự bỏ qua ${info.skipped_sheets} sheet thống kê (${(info.skipped_sheet_names || []).join(', ')})`
+        : '';
     const hdrRowNote = info.header_row_idx >= 0 ? ` · Dòng tiêu đề: #${info.header_row_idx + 1}` : '';
     document.getElementById('importDetectInfo').textContent =
-      `Phát hiện ${sheets.length} sheet, tổng ~${info.total_rows} dòng${hdrRowNote}${sheetNamesText}` +
+      `Phát hiện ${sheets.length} sheet câu hỏi, tổng ~${info.total_rows} dòng${hdrRowNote}${sheetNamesText}${skippedNote}` +
       (optKeys.length ? ` · Cột đáp án A-D: ${optKeys.join(', ')}` : '');
     renderImportSamplePreview(info.sample_preview || []);
     previewBox.classList.remove('hidden');
@@ -998,15 +1087,22 @@ function renderBatchResults(containerEl, items) {
     .map((it) => {
       if (it.matched && it.result) {
         const r = it.result;
+        const variantBadge =
+          it.same_question_variants > 1
+            ? Object.keys(it.scanned_options || {}).length > 0
+              ? `<span class="badge ${(r.option_set_score || 0) >= 65 ? 'badge-success' : 'badge-shuffle'}">🧩 Bộ A-D ${Math.round(r.option_set_score || 0)}%</span>`
+              : `<span class="badge badge-shuffle">⚠ ${it.same_question_variants} biến thể</span>`
+            : '';
         return `
         <div class="item-card hit">
           <div class="row-wrap" style="justify-content:space-between;">
             <div class="hud-badges">
               ${r.pc_option_letter ? `<span class="badge badge-pc-letter">Chọn ${escapeHtml(r.pc_option_letter)}</span>` : ''}
               <span class="badge badge-success">Khớp ${Math.round(r.score)}%</span>
+              ${variantBadge}
               ${r.is_shuffled ? `<span class="badge badge-shuffle">🔀 Đảo từ ${escapeHtml(r.original_label)}</span>` : ''}
             </div>
-            <span class="muted">Câu #${it.index || ''}</span>
+            <span class="muted">Câu #${it.index || ''}${r.sheet_name ? ` · ${escapeHtml(r.sheet_name)}` : ''}</span>
           </div>
           <div style="font-size:12.5px; color:#cbd5e1;">Hỏi: ${escapeHtml(r.question_short)}</div>
           <div style="font-size:14px; font-weight:800; color:var(--success-bright);">✔ ${escapeHtml(r.answer_short)}</div>
@@ -1015,6 +1111,7 @@ function renderBatchResults(containerEl, items) {
             <div style="margin-top:6px; font-size:12.5px;">
               <div><b>Câu hỏi:</b> ${escapeHtml(r.question_full)}</div>
               <div style="margin-top:4px; color:#d1fae5;"><b>Đáp án đầy đủ:</b> ${escapeHtml(r.answer_full)}</div>
+              ${r.explanation ? `<div class="muted" style="margin-top:4px;">💡 ${escapeHtml(r.explanation)}</div>` : ''}
             </div>
           </details>
         </div>`;
@@ -1129,7 +1226,7 @@ async function runTextTest() {
 
   const t0 = performance.now();
   const dbQuestions = await getActiveQuestions();
-  const data = matchQuestion(question, dbQuestions, options, state.settings.minScore, 3);
+  const data = matchQuestion(question, dbQuestions, options, state.settings.minScore, 5);
   data.total_ms = Math.max(1, Math.round(performance.now() - t0));
 
   const r = data.result;
@@ -1257,6 +1354,7 @@ function bindEvents() {
     const f = e.target.files?.[0];
     if (f) handleSelectImportFile(f);
   });
+  document.getElementById('importSheetSelect').addEventListener('change', handleImportSheetChange);
   document.getElementById('importQCol').addEventListener('change', refreshImportPreviewOnColChange);
   document.getElementById('importACol').addEventListener('change', refreshImportPreviewOnColChange);
   document.getElementById('btnConfirmImport').addEventListener('click', confirmImportDataset);
