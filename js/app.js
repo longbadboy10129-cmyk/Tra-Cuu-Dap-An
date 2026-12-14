@@ -107,7 +107,7 @@ function escapeHtml(str) {
 }
 
 // ==================== PWA SERVICE WORKER (TỰ ĐỘNG CẬP NHẬT BẢN MỚI) ====================
-const APP_VERSION = 'v10';
+const APP_VERSION = 'v11';
 if ('serviceWorker' in navigator) {
   let reloadingForSw = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -1663,7 +1663,7 @@ async function scanUploadedPdf() {
   listEl.innerHTML = `<div class="muted">Đang mở file PDF trên máy...</div>`;
 
   try {
-    const dbQuestions = await getActiveQuestions();
+    const dbQuestions = await getCachedActiveQuestions();
     const data = await scanPdfDocumentClient(state.selectedPdfFile, dbQuestions, state.settings, (msg) => {
       listEl.innerHTML = `<div class="muted">${escapeHtml(msg)}</div>`;
     });

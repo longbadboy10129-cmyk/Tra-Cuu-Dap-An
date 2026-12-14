@@ -113,10 +113,11 @@ export async function listAvailableGeminiModels(apiKey, forceRefresh = false) {
   return sorted;
 }
 
-async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, options = {}) {
+async function callGeminiOnce(base64Data, apiKey, modelName, prompt, options = {}) {
   const cleanModel = String(modelName || '').replace(/^models\//, '').trim();
   const timeoutMs = options.timeoutMs || 10000;
   const minimalConfig = Boolean(options.minimalConfig);
+  const mimeType = options.mimeType || 'image/jpeg';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   // Giữ generationConfig tối giản, tương thích 100% mọi model Gemini (không gửi thinkingConfig tránh lỗi 400)
@@ -140,8 +141,8 @@ async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, options = {
               { text: prompt },
               {
                 inline_data: {
-                  mime_type: 'image/jpeg',
-                  data: base64Jpeg,
+                  mime_type: mimeType,
+                  data: base64Data,
                 },
               },
             ],
@@ -164,7 +165,7 @@ async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, options = {
   if (!resp.ok) {
     const errText = await resp.text();
     if (resp.status === 400 && !minimalConfig) {
-      return callGeminiOnce(base64Jpeg, apiKey, cleanModel, prompt, {
+      return callGeminiOnce(base64Data, apiKey, cleanModel, prompt, {
         ...options,
         minimalConfig: true,
       });
@@ -182,13 +183,14 @@ async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, options = {
   return extractJsonObject(text);
 }
 
-async function callGeminiVisionWithAutoFallback(base64Jpeg, apiKey, requestedModel, prompt, multi = false) {
+async function callGeminiVisionWithAutoFallback(base64Data, apiKey, requestedModel, prompt, multi = false, mimeType = 'image/jpeg') {
   const initialModel = String(requestedModel || 'gemini-flash-lite-latest').replace(/^models\//, '').trim();
   const reqOpts = {
-    timeoutMs: multi ? 18000 : 10000,
+    timeoutMs: mimeType === 'application/pdf' ? 28000 : multi ? 18000 : 10000,
+    mimeType,
   };
   try {
-    const raw = await callGeminiOnce(base64Jpeg, apiKey, initialModel, prompt, reqOpts);
+    const raw = await callGeminiOnce(base64Data, apiKey, initialModel, prompt, reqOpts);
     return { raw, resolvedModel: initialModel, switched: false };
   } catch (err) {
     // Tự động chuyển sang model khả dụng khác khi bị 404, 503, 429, 504 hoặc lỗi tham số model (400 không phải API key)
@@ -215,7 +217,7 @@ async function callGeminiVisionWithAutoFallback(base64Jpeg, apiKey, requestedMod
     let lastErr = err;
     for (const candidate of candidates) {
       try {
-        const raw = await callGeminiOnce(base64Jpeg, apiKey, candidate, prompt, reqOpts);
+        const raw = await callGeminiOnce(base64Data, apiKey, candidate, prompt, reqOpts);
         return { raw, resolvedModel: candidate, switched: err.status === 404 || err.status === 400 };
       } catch (e2) {
         lastErr = e2;
@@ -268,7 +270,7 @@ async function callOpenAIVision(base64Jpeg, apiKey, model, prompt, baseUrl) {
   return extractJsonObject(text);
 }
 
-export async function extractFromImageVision(base64Jpeg, config = {}, multi = false) {
+export async function extractFromImageVision(base64Data, config = {}, multi = false, mimeType = 'image/jpeg') {
   const provider = (config.provider || 'gemini').trim().toLowerCase();
   const apiKey = (config.apiKey || '').trim();
 
@@ -284,14 +286,17 @@ export async function extractFromImageVision(base64Jpeg, config = {}, multi = fa
   let modelSwitched = false;
 
   if (provider === 'gemini') {
-    const res = await callGeminiVisionWithAutoFallback(base64Jpeg, apiKey, config.model, prompt, multi);
+    const res = await callGeminiVisionWithAutoFallback(base64Data, apiKey, config.model, prompt, multi, mimeType);
     raw = res.raw;
     resolvedModel = res.resolvedModel;
     modelSwitched = res.switched;
     engine = `Gemini Vision (${resolvedModel})`;
   } else {
+    if (mimeType === 'application/pdf') {
+      throw new Error('File PDF lỗi cấu trúc chỉ hỗ trợ đọc trực tiếp qua Google Gemini API.');
+    }
     const model = config.model || 'gpt-4o-mini';
-    raw = await callOpenAIVision(base64Jpeg, apiKey, model, prompt, config.baseUrl);
+    raw = await callOpenAIVision(base64Data, apiKey, model, prompt, config.baseUrl);
     resolvedModel = model;
     engine = `OpenAI Vision (${model})`;
   }
