@@ -44,6 +44,8 @@ const state = {
   stream: null,
   track: null,
   cameraActive: false,
+  cameraWanted: false,
+  restartingCamera: false,
   zoomSteps: [1.0, 1.5, 2.0],
   zoomIndex: 0,
   roiSizes: ['medium', 'compact', 'wide'],
@@ -62,7 +64,17 @@ const state = {
   selectedUploadImg: null,
   selectedPdfFile: null,
   datasets: [],
+  cachedActiveQuestions: null,
 };
+
+async function getCachedActiveQuestions(forceReload = false) {
+  if (!forceReload && Array.isArray(state.cachedActiveQuestions)) {
+    return state.cachedActiveQuestions;
+  }
+  const activeQs = await getActiveQuestions();
+  state.cachedActiveQuestions = activeQs;
+  return activeQs;
+}
 
 function loadSettings() {
   try {
@@ -109,42 +121,166 @@ const placeholderEl = document.getElementById('cameraPlaceholder');
 const roiOverlayEl = document.getElementById('roiOverlay');
 const roiFrameEl = document.getElementById('roiFrame');
 
-async function startCamera() {
+function isCameraTrackHealthy() {
+  return Boolean(
+    state.cameraActive &&
+      state.stream &&
+      state.stream.active &&
+      state.track &&
+      state.track.readyState === 'live' &&
+      !state.track.muted &&
+      videoEl.readyState >= 2 &&
+      videoEl.videoWidth > 0 &&
+      videoEl.videoHeight > 0
+  );
+}
+
+function isCanvasMostlyBlack(canvas) {
+  try {
+    const sw = 16;
+    const sh = 16;
+    const tmp = document.createElement('canvas');
+    tmp.width = sw;
+    tmp.height = sh;
+    const ctx = tmp.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(canvas, 0, 0, sw, sh);
+    const data = ctx.getImageData(0, 0, sw, sh).data;
+    let sum = 0;
+    let maxVal = 0;
+    const total = sw * sh;
+    for (let i = 0; i < data.length; i += 4) {
+      const luma = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+      sum += luma;
+      if (luma > maxVal) maxVal = luma;
+    }
+    return sum / total < 6 && maxVal < 18;
+  } catch {
+    return false;
+  }
+}
+
+async function startCamera(options = {}) {
+  const silent = Boolean(options.silent);
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     document.getElementById('cameraStatusMsg').textContent =
       'Trình duyệt không cho phép Camera trực tiếp (cần mở qua HTTPS). Bạn vẫn có thể bấm "Chụp qua Camera máy" hoặc "Ảnh/PDF".';
-    showToast('Cần mở bằng HTTPS để dùng Camera trực tiếp', 3200);
-    return;
+    if (!silent) showToast('Cần mở bằng HTTPS để dùng Camera trực tiếp', 3200);
+    return false;
   }
+
+  if (state.restartingCamera) return false;
+  state.restartingCamera = true;
+  state.cameraWanted = true;
 
   try {
     if (state.stream) {
-      state.stream.getTracks().forEach((t) => t.stop());
+      state.stream.getTracks().forEach((t) => {
+        t.onended = null;
+        t.onmute = null;
+        t.stop();
+      });
     }
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        facingMode: { ideal: 'environment' },
-        width: { ideal: 1920 },
-        height: { ideal: 1080 },
-      },
-    });
+    videoEl.srcObject = null;
+    videoEl.muted = true;
+    videoEl.playsInline = true;
+    videoEl.setAttribute('playsinline', '');
+    videoEl.setAttribute('webkit-playsinline', '');
+
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+      });
+    } catch {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: 'environment' },
+      });
+    }
+
     state.stream = stream;
     state.track = stream.getVideoTracks()[0] || null;
     videoEl.srcObject = stream;
-    await videoEl.play();
+
+    // Đợi iOS Safari giải mã khung hình video đầu tiên trước khi coi là sẵn sàng
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      videoEl.onloadedmetadata = finish;
+      setTimeout(finish, 900);
+    });
+    await videoEl.play().catch(() => {});
+
+    if (state.track) {
+      state.track.onended = () => {
+        state.cameraActive = false;
+        if (document.visibilityState === 'visible' && state.cameraWanted) {
+          setTimeout(() => recoverCameraIfNeeded(false), 350);
+        }
+      };
+      state.track.onmute = () => {
+        if (document.visibilityState === 'visible' && state.cameraWanted) {
+          setTimeout(() => recoverCameraIfNeeded(false), 600);
+        }
+      };
+    }
 
     state.cameraActive = true;
     videoEl.classList.remove('hidden');
     roiOverlayEl.classList.remove('hidden');
     placeholderEl.classList.add('hidden');
     applyZoom();
-    showToast('Đã bật Camera sau — sẵn sàng quét màn hình PC');
+    if (!silent) showToast('Đã bật Camera sau — sẵn sàng quét màn hình PC');
+    return true;
   } catch (err) {
     console.error(err);
-    document.getElementById('cameraStatusMsg').textContent =
-      `Không mở được Camera trực tiếp (${err.name}). Bạn có thể bấm "Chụp qua Camera máy" hoặc tải ảnh lên.`;
-    showToast('Không thể mở Camera trực tiếp', 3000);
+    state.cameraActive = false;
+    if (!silent) {
+      document.getElementById('cameraStatusMsg').textContent =
+        `Không mở được Camera trực tiếp (${err.name}). Bạn có thể bấm "Chụp qua Camera máy" hoặc tải ảnh lên.`;
+      showToast('Không thể mở Camera trực tiếp — bấm "Bật Camera" để thử lại', 3000);
+    } else {
+      placeholderEl.classList.remove('hidden');
+      roiOverlayEl.classList.add('hidden');
+      document.getElementById('cameraStatusMsg').textContent =
+        'Camera vừa bị iOS tạm ngắt khi chuyển ứng dụng. Bấm "Bật Camera" để mở lại.';
+    }
+    return false;
+  } finally {
+    state.restartingCamera = false;
+  }
+}
+
+async function recoverCameraIfNeeded(showNotice = false) {
+  if (!state.cameraWanted || state.restartingCamera || document.visibilityState !== 'visible') return;
+  if (isCameraTrackHealthy()) {
+    if (videoEl.paused) {
+      await videoEl.play().catch(() => {});
+    }
+    return;
+  }
+  // Nếu track vẫn sống nhưng video bị tạm dừng -> play lại trước
+  if (state.track && state.track.readyState === 'live' && !state.track.muted) {
+    try {
+      await videoEl.play();
+      if (videoEl.videoWidth > 0) {
+        state.cameraActive = true;
+        return;
+      }
+    } catch {}
+  }
+  const ok = await startCamera({ silent: !showNotice });
+  if (ok && showNotice) {
+    showToast('Đã tự bật lại Camera', 1800);
   }
 }
 
@@ -224,7 +360,7 @@ function captureRoiCanvas() {
   sw = Math.min(vw - sx, sw + padX * 2);
   sh = Math.min(vh - sy, sh + padY * 2);
 
-  const outW = Math.min(1400, Math.max(320, Math.round(sw)));
+  const outW = Math.min(1100, Math.max(320, Math.round(sw)));
   const outH = Math.max(200, Math.round(outW * (sh / sw)));
 
   captureCanvas.width = outW;
@@ -290,7 +426,14 @@ function triggerCaptureVisualFeedback(previewUrl, seqNum) {
 
 function renderHudScanningState(seqNum) {
   const hudCard = document.getElementById('hudCard');
-  hudCard.classList.remove('matched', 'not-matched');
+  hudCard.classList.remove('matched', 'not-matched', 'has-multi');
+  const mainRow = document.getElementById('hudMainRow');
+  const multiList = document.getElementById('hudMultiList');
+  if (mainRow) mainRow.classList.remove('hidden');
+  if (multiList) {
+    multiList.classList.add('hidden');
+    multiList.innerHTML = '';
+  }
   document.getElementById('hudBadges').innerHTML =
     `<span class="badge badge-neutral">⏳ Đang quét ảnh #${seqNum}...</span>`;
   document.getElementById('hudQuestionShort').textContent = 'Đã chụp xong — đang lọc sọc PC & đọc nội dung câu hỏi...';
@@ -328,10 +471,13 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
   }
 
   try {
+    // Nhường 1 frame để iOS vẽ ngay hiệu ứng chụp & trạng thái trước khi lọc ảnh
+    await new Promise((r) => requestAnimationFrame(r));
+
     const cleaned = await removePcScreenMoireClient(blobOrCanvas, {
       strength: state.settings.demoireStrength,
-      maxSide: 1100,
-      quality: 0.85,
+      maxSide: options.multi ? 1200 : 896,
+      quality: options.multi ? 0.85 : 0.78,
     });
 
     // Cập nhật thumbnail sang ảnh đã xóa sọc sắc nét
@@ -351,7 +497,8 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
       syncSettingsForm();
       showToast(`Đã tự chuyển sang model khả dụng: ${visionRes.resolvedModel}`, 3200);
     }
-    const dbQuestions = await getActiveQuestions();
+    const tMatch0 = performance.now();
+    const dbQuestions = await getCachedActiveQuestions();
     const minScore = Number(state.settings.minScore || 90);
 
     if (options.multi) {
@@ -388,13 +535,78 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
       };
     }
 
-    const matchRes = matchQuestion(visionRes.question, dbQuestions, visionRes.options || {}, minScore, 5);
-    if (visionRes.question) {
+    const extractedItems =
+      Array.isArray(visionRes.items) && visionRes.items.length
+        ? visionRes.items
+        : visionRes.question
+          ? [{ question: visionRes.question, options: visionRes.options || {} }]
+          : [];
+
+    if (extractedItems.length >= 2) {
+      const multiItems = [];
+      let matchedCount = 0;
+      for (let i = 0; i < extractedItems.length; i++) {
+        const it = extractedItems[i];
+        const m = matchQuestion(it.question, dbQuestions, it.options || {}, minScore, 5);
+        if (m.matched && m.result) {
+          matchedCount++;
+          await recordScanHistory({
+            source_type: sourceType,
+            ocr_engine: visionRes.engine,
+            scanned_question: it.question,
+            matched_question_short: m.result.question_short,
+            matched_answer_short: m.result.answer_short,
+            pc_option_letter: m.result.pc_option_letter,
+            is_shuffled: m.result.is_shuffled,
+            score: m.result.score,
+            matched: true,
+          });
+        }
+        multiItems.push({ index: i + 1, ...m });
+      }
+      if (matchedCount === 0 && multiItems[0]) {
+        await recordScanHistory({
+          source_type: sourceType,
+          ocr_engine: visionRes.engine,
+          scanned_question: multiItems[0].scanned_question,
+          matched_question_short: multiItems[0].scanned_question_short,
+          matched_answer_short: '',
+          pc_option_letter: '',
+          is_shuffled: false,
+          score: multiItems[0].best_score,
+          matched: false,
+        });
+      }
+      const matchMs = Math.max(1, Math.round(performance.now() - tMatch0));
+      const payload = {
+        matched: matchedCount > 0,
+        matched_count: matchedCount,
+        total_found: multiItems.length,
+        min_score: minScore,
+        multi_items: multiItems,
+        scan_seq: currentSeq,
+        engine: visionRes.engine,
+        demoire_ms: cleaned.elapsedMs,
+        demoire_strength: cleaned.strength,
+        ai_ms: visionRes.aiMs || 0,
+        match_ms: matchMs,
+        total_ms: Math.round(performance.now() - t0),
+        cleaned_image_url: cleaned.cleanedDataUrl,
+      };
+      renderHudResult(payload);
+      await loadHistory();
+      return payload;
+    }
+
+    const firstItem = extractedItems[0] || { question: '', options: {} };
+    const matchRes = matchQuestion(firstItem.question, dbQuestions, firstItem.options || {}, minScore, 5);
+    const matchMs = Math.max(1, Math.round(performance.now() - tMatch0));
+    if (firstItem.question) {
       const r = matchRes.result;
       await recordScanHistory({
         source_type: sourceType,
         ocr_engine: visionRes.engine,
-        scanned_question: visionRes.question,
+        scanned_question: firstItem.question,
         matched_question_short: r ? r.question_short : matchRes.scanned_question_short,
         matched_answer_short: r ? r.answer_short : '',
         pc_option_letter: r ? r.pc_option_letter : '',
@@ -410,6 +622,8 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
       engine: visionRes.engine,
       demoire_ms: cleaned.elapsedMs,
       demoire_strength: cleaned.strength,
+      ai_ms: visionRes.aiMs || 0,
+      match_ms: matchMs,
       total_ms: Math.round(performance.now() - t0),
       cleaned_image_url: cleaned.cleanedDataUrl,
     };
@@ -441,12 +655,26 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
 }
 
 async function handleManualCapture() {
-  if (!state.cameraActive) {
+  if (!state.cameraWanted && !state.cameraActive) {
     document.getElementById('nativeCameraInput').click();
     return;
   }
+  if (!isCameraTrackHealthy()) {
+    showToast('Camera bị iOS tạm ngắt — đang tự mở lại...', 2200);
+    const ok = await startCamera({ silent: true });
+    if (!ok) {
+      showToast('Không tự bật lại được Camera — bấm "Bật Camera"', 2800);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 260));
+  }
   try {
     const canvas = captureRoiCanvas();
+    if (isCanvasMostlyBlack(canvas)) {
+      showToast('Khung camera đang bị đen — đang tự khởi động lại Camera...', 2600);
+      await startCamera({ silent: true });
+      return;
+    }
     state.lastScannedFrameSig = getMotionSignature();
     await scanImageSource(canvas, 'camera');
   } catch (err) {
@@ -489,7 +717,11 @@ function toggleAutoScan(forceValue = null) {
     clearInterval(state.autoTimer);
     const pollStep = Math.max(450, Math.round(state.settings.autoIntervalMs / 3));
     state.autoTimer = setInterval(async () => {
-      if (!state.autoScan || state.isScanning || !state.cameraActive) return;
+      if (!state.autoScan || state.isScanning) return;
+      if (!isCameraTrackHealthy()) {
+        recoverCameraIfNeeded(false);
+        return;
+      }
 
       const currSig = getMotionSignature();
       if (!currSig) return;
@@ -500,7 +732,9 @@ function toggleAutoScan(forceValue = null) {
           state.stableCounter = 0;
           try {
             const canvas = captureRoiCanvas();
-            await scanImageSource(canvas, 'auto');
+            if (!isCanvasMostlyBlack(canvas)) {
+              await scanImageSource(canvas, 'auto');
+            }
           } catch {}
         }
         return;
@@ -517,8 +751,10 @@ function toggleAutoScan(forceValue = null) {
           state.stableCounter = 0;
           try {
             const canvas = captureRoiCanvas();
-            state.lastScannedFrameSig = currSig;
-            await scanImageSource(canvas, 'auto');
+            if (!isCanvasMostlyBlack(canvas)) {
+              state.lastScannedFrameSig = currSig;
+              await scanImageSource(canvas, 'auto');
+            }
           } catch {}
         }
       } else if (diffFromLastScan < 9.5) {
@@ -549,16 +785,132 @@ function renderHudResult(data) {
   const mapNoteEl = document.getElementById('hudMappingNote');
   const timingEl = document.getElementById('hudTiming');
   const detailContent = document.getElementById('hudDetailContent');
+  const mainRow = document.getElementById('hudMainRow');
+  const multiListEl = document.getElementById('hudMultiList');
 
-  hudCard.classList.remove('matched', 'not-matched');
+  hudCard.classList.remove('matched', 'not-matched', 'has-multi');
   roiFrameEl.classList.remove('state-matched', 'state-miss');
 
   const timingParts = [];
   if (data.total_ms) timingParts.push(`${(data.total_ms / 1000).toFixed(1)}s`);
-  if (data.demoire_ms && data.demoire_strength !== 'off') timingParts.push(`Lọc sọc ${data.demoire_ms}ms`);
+  if (data.demoire_ms && data.demoire_strength !== 'off') timingParts.push(`Lọc ${data.demoire_ms}ms`);
+  if (data.ai_ms) timingParts.push(`AI ${(data.ai_ms / 1000).toFixed(1)}s`);
+  if (data.match_ms) timingParts.push(`Tìm ${data.match_ms}ms`);
   timingEl.textContent = timingParts.join(' · ');
 
   const seqTag = data.scan_seq ? `#${data.scan_seq} · ` : '';
+
+  // Chế độ nhiều câu hỏi cùng lúc trong 1 khung chụp camera
+  if (Array.isArray(data.multi_items) && data.multi_items.length >= 2) {
+    const items = data.multi_items;
+    const matchedCount = data.matched_count || items.filter((x) => x.matched && x.result).length;
+    hudCard.classList.add('has-multi', matchedCount > 0 ? 'matched' : 'not-matched');
+    roiFrameEl.classList.add(matchedCount > 0 ? 'state-matched' : 'state-miss');
+    if (matchedCount > 0 && navigator.vibrate) navigator.vibrate(35);
+
+    if (mainRow) mainRow.classList.add('hidden');
+    if (multiListEl) {
+      multiListEl.classList.remove('hidden');
+      multiListEl.innerHTML = items
+        .map((it) => {
+          if (it.matched && it.result) {
+            const r = it.result;
+            const pcTag = r.pc_option_letter
+              ? `<span class="badge badge-pc-letter" style="font-size:11px; padding:2px 7px;">CHỌN ${escapeHtml(r.pc_option_letter)}</span>`
+              : '';
+            const varTag =
+              it.same_question_variants > 1
+                ? Object.keys(it.scanned_options || {}).length > 0
+                  ? `<span class="badge ${(r.option_set_score || 0) >= 65 ? 'badge-success' : 'badge-shuffle'}">A-D ${Math.round(r.option_set_score || 0)}%</span>`
+                  : `<span class="badge badge-shuffle">⚠ ${it.same_question_variants} biến thể</span>`
+                : '';
+            return `
+            <div class="hud-multi-item hit">
+              <div class="hud-multi-top">
+                <div class="hud-badges">
+                  <span class="badge badge-neutral">Câu ${it.index}</span>
+                  ${pcTag}
+                  <span class="badge badge-success">${Math.round(r.score)}%</span>
+                  ${varTag}
+                </div>
+                ${r.is_shuffled ? `<span class="muted" style="font-size:10.5px;">🔀 Đảo từ ${escapeHtml(r.original_label)}</span>` : ''}
+              </div>
+              <div class="hud-multi-q">${escapeHtml(r.question_short)}</div>
+              <div class="hud-multi-a">✔ ${escapeHtml(r.answer_short)}</div>
+            </div>`;
+          }
+          return `
+          <div class="hud-multi-item miss">
+            <div class="hud-multi-top">
+              <div class="hud-badges">
+                <span class="badge badge-neutral">Câu ${it.index}</span>
+                <span class="badge badge-danger">Dưới ngưỡng (${Math.round(it.best_score || 0)}%)</span>
+              </div>
+            </div>
+            <div class="hud-multi-q">${escapeHtml(it.scanned_question_short || it.scanned_question || '(Không rõ)')}</div>
+            <div class="hud-multi-a">Chưa đạt ≥ ${Math.round(it.min_score || 90)}% — chạm Chi tiết ↑ để xem gợi ý</div>
+          </div>`;
+        })
+        .join('');
+    }
+
+    badgesEl.innerHTML =
+      `<span class="badge ${matchedCount > 0 ? 'badge-success' : 'badge-danger'}">${matchedCount > 0 ? '✓' : '⚠'} ${seqTag}Đọc được ${items.length} câu · Khớp ${matchedCount}/${items.length}</span>`;
+    mapNoteEl.textContent = 'Đã hiển thị đủ tất cả câu hỏi trong khung hình';
+
+    detailContent.innerHTML =
+      items
+        .map((it) => {
+          if (it.matched && it.result) {
+            const r = it.result;
+            const pcOpts = it.scanned_options || {};
+            const dbOpts = r.options || {};
+            const showOpts = Object.keys(pcOpts).length > 0 ? pcOpts : dbOpts;
+            const activeLetter = Object.keys(pcOpts).length > 0 ? r.pc_option_letter : r.original_label;
+            const optsHtml = Object.keys(showOpts).length
+              ? `<div class="option-grid" style="margin-top:6px;">
+                  ${Object.keys(showOpts)
+                    .map(
+                      (k) => `<div class="opt-row ${k === activeLetter ? 'is-correct' : ''}">
+                        <strong>${escapeHtml(k)}.</strong>
+                        <span>${escapeHtml(showOpts[k])}</span>
+                      </div>`
+                    )
+                    .join('')}
+                </div>`
+              : '';
+            return `
+            <div class="detail-box" style="border-color: rgba(52,211,153,0.45);">
+              <div class="detail-title" style="color:var(--success-bright);">Câu ${it.index} · Khớp ${Math.round(r.score)}%${r.pc_option_letter ? ` · PC: CHỌN ${escapeHtml(r.pc_option_letter)}` : ''}${r.sheet_name ? ` · ${escapeHtml(r.sheet_name)}` : ''}</div>
+              <div style="font-size:12.5px; margin-bottom:4px;">${escapeHtml(r.question_full)}</div>
+              <div style="font-size:13.5px; font-weight:800; color:#d1fae5;">✔ ${escapeHtml(r.answer_full)}</div>
+              ${r.explanation ? `<div class="muted" style="margin-top:4px;">💡 ${escapeHtml(r.explanation)}</div>` : ''}
+              ${optsHtml}
+            </div>`;
+          }
+          const bestCand = (it.candidates || [])[0];
+          return `
+          <div class="detail-box" style="border-color: rgba(245,158,11,0.45);">
+            <div class="detail-title" style="color:#fcd34d;">Câu ${it.index} · Chưa đạt ngưỡng (cao nhất ${Math.round(it.best_score || 0)}%)</div>
+            <div style="font-size:12.5px;"><b>Đọc được:</b> ${escapeHtml(it.scanned_question || '(Trống)')}</div>
+            ${bestCand ? `<div class="muted" style="margin-top:4px;">Gần nhất (${Math.round(bestCand.score)}%): ${escapeHtml(bestCand.answer_short)}</div>` : ''}
+          </div>`;
+        })
+        .join('') +
+      (data.cleaned_image_url
+        ? `<div class="detail-box">
+             <div class="detail-title">Ảnh sau khi xóa sọc màn hình PC</div>
+             <img class="cleaned-preview-img" src="${data.cleaned_image_url}" alt="Ảnh sau xóa sọc" />
+           </div>`
+        : '');
+    return;
+  }
+
+  if (mainRow) mainRow.classList.remove('hidden');
+  if (multiListEl) {
+    multiListEl.classList.add('hidden');
+    multiListEl.innerHTML = '';
+  }
 
   if (data.matched && data.result) {
     const r = data.result;
@@ -729,8 +1081,8 @@ function renderHudError(msg, seqNum = null) {
   document.getElementById('hudAnswerShort').textContent = msg;
 }
 
-function toggleHudExpand() {
-  state.hudExpanded = !state.hudExpanded;
+function setHudExpanded(expanded) {
+  state.hudExpanded = Boolean(expanded);
   const card = document.getElementById('hudCard');
   const details = document.getElementById('hudDetails');
   const label = document.getElementById('hudExpandLabel');
@@ -742,6 +1094,72 @@ function toggleHudExpand() {
     card.classList.remove('expanded');
     details.classList.add('hidden');
     label.textContent = 'Chi tiết ↑';
+  }
+}
+
+function toggleHudExpand() {
+  setHudExpanded(!state.hudExpanded);
+}
+
+function bindHudSwipeGestures() {
+  const grabber = document.getElementById('hudGrabber');
+  const summary = document.getElementById('hudSummary');
+  const details = document.getElementById('hudDetails');
+
+  let startY = null;
+  let startTime = 0;
+
+  const onStart = (e) => {
+    if (!e.touches || e.touches.length !== 1) return;
+    startY = e.touches[0].clientY;
+    startTime = Date.now();
+  };
+
+  const onEnd = (e) => {
+    if (startY === null || !e.changedTouches || !e.changedTouches.length) return;
+    const dy = e.changedTouches[0].clientY - startY;
+    const dt = Date.now() - startTime;
+    startY = null;
+    if (dt < 700) {
+      if (dy > 26) {
+        setHudExpanded(false);
+      } else if (dy < -26) {
+        setHudExpanded(true);
+      }
+    }
+  };
+
+  [grabber, summary].forEach((el) => {
+    if (!el) return;
+    el.addEventListener('touchstart', onStart, { passive: true });
+    el.addEventListener('touchend', onEnd, { passive: true });
+  });
+
+  if (details) {
+    let detStartY = null;
+    details.addEventListener(
+      'touchstart',
+      (e) => {
+        if (details.scrollTop <= 2 && e.touches?.length === 1) {
+          detStartY = e.touches[0].clientY;
+        } else {
+          detStartY = null;
+        }
+      },
+      { passive: true }
+    );
+    details.addEventListener(
+      'touchend',
+      (e) => {
+        if (detStartY === null || !e.changedTouches?.length) return;
+        const dy = e.changedTouches[0].clientY - detStartY;
+        detStartY = null;
+        if (dy > 44 && details.scrollTop <= 2) {
+          setHudExpanded(false);
+        }
+      },
+      { passive: true }
+    );
   }
 }
 
@@ -782,7 +1200,7 @@ function cycleDemoire() {
 async function refreshDatasetsUI() {
   try {
     state.datasets = await listDatasets();
-    const activeQs = await getActiveQuestions();
+    const activeQs = await getCachedActiveQuestions(true);
     document.getElementById('datasetCountLabel').textContent = `Nguồn (${activeQs.length})`;
     document.getElementById('totalStoredLabel').textContent = `${activeQs.length} câu đang bật`;
 
@@ -1225,9 +1643,10 @@ async function runTextTest() {
   });
 
   const t0 = performance.now();
-  const dbQuestions = await getActiveQuestions();
+  const dbQuestions = await getCachedActiveQuestions();
   const data = matchQuestion(question, dbQuestions, options, state.settings.minScore, 5);
-  data.total_ms = Math.max(1, Math.round(performance.now() - t0));
+  data.match_ms = Math.max(1, Math.round(performance.now() - t0));
+  data.total_ms = data.match_ms;
 
   const r = data.result;
   await recordScanHistory({
@@ -1299,7 +1718,17 @@ function syncSettingsForm() {
 }
 
 function bindEvents() {
-  document.getElementById('btnStartCamera').addEventListener('click', startCamera);
+  document.getElementById('btnStartCamera').addEventListener('click', () => startCamera({ silent: false }));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') recoverCameraIfNeeded(false);
+  });
+  window.addEventListener('pageshow', () => recoverCameraIfNeeded(false));
+  window.addEventListener('focus', () => recoverCameraIfNeeded(false));
+  roiFrameEl.addEventListener('click', () => {
+    if (state.cameraWanted && !isCameraTrackHealthy()) {
+      recoverCameraIfNeeded(true);
+    }
+  });
   document.getElementById('btnNativeCapture').addEventListener('click', () => {
     document.getElementById('nativeCameraInput').click();
   });
@@ -1318,7 +1747,20 @@ function bindEvents() {
   document.getElementById('btnToggleDemoire').addEventListener('click', cycleDemoire);
 
   document.getElementById('hudGrabber').addEventListener('click', toggleHudExpand);
-  document.getElementById('hudSummary').addEventListener('click', toggleHudExpand);
+  document.getElementById('hudExpandLabel').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleHudExpand();
+  });
+  document.getElementById('hudSummary').addEventListener('click', (e) => {
+    if (e.target.closest('#hudMultiList')) return;
+    toggleHudExpand();
+  });
+  bindHudSwipeGestures();
+  roiOverlayEl.addEventListener('click', (e) => {
+    if (state.hudExpanded && !e.target.closest('button')) {
+      setHudExpanded(false);
+    }
+  });
 
   document.getElementById('btnOpenDatasets').addEventListener('click', () => {
     openModal('modalDatasets');

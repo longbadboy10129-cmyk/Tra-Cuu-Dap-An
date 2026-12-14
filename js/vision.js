@@ -3,23 +3,12 @@
  * Tự động phát hiện model Gemini khả dụng khi model mặc định trả về 404 (không còn tồn tại/đổi tên).
  */
 
-const SINGLE_QUESTION_PROMPT = `Bạn là hệ thống OCR chính xác cao chuyên đọc câu hỏi trắc nghiệm chụp từ màn hình máy tính.
-Hãy đọc ảnh đã cung cấp và trích xuất ĐÚNG NGUYÊN VĂN câu hỏi chính nổi bật nhất (ưu tiên câu hỏi đầy đủ đầu tiên nằm ở nửa trên/giữa khung hình nếu ảnh dính nhiều câu) và các phương án lựa chọn (A, B, C, D...) thuộc câu đó nếu có hiển thị.
-Quy tắc bắt buộc:
-- Giữ nguyên tiếng Việt có dấu chính xác, KHÔNG tự suy đoán hay tự trả lời câu hỏi.
-- Bỏ qua thanh địa chỉ trình duyệt, nút bấm giao diện, bóng lóa hoặc chữ rìa không liên quan.
-- Trả về DUY NHẤT một JSON hợp lệ theo đúng cấu trúc:
-{
-  "question": "Nội dung câu hỏi đọc được từ màn hình",
-  "options": {
-    "A": "Nội dung phương án A (nếu thấy)",
-    "B": "Nội dung phương án B (nếu thấy)",
-    "C": "Nội dung phương án C (nếu thấy)",
-    "D": "Nội dung phương án D (nếu thấy)"
-  }
-}
-Nếu ảnh không hiển thị A/B/C/D, để "options": {}.
-Nếu không đọc được câu hỏi nào, trả về {"question": "", "options": {}}.`;
+const SINGLE_QUESTION_PROMPT = `OCR chính xác tiếng Việt có dấu từ ảnh chụp màn hình PC.
+Trích xuất NGUYÊN VĂN TẤT CẢ các câu hỏi trắc nghiệm hiển thị đầy đủ/rõ ràng trong ảnh (tối đa 4 câu, theo thứ tự từ trên xuống dưới) kèm các phương án A/B/C/D tương ứng của từng câu nếu thấy.
+Bỏ qua câu bị cắt cụt quá nhiều ở mép ảnh, bỏ giao diện trình duyệt và bóng lóa. Không tự trả lời.
+Trả về DUY NHẤT JSON:
+{"items":[{"question":"Nội dung câu hỏi","options":{"A":"...","B":"...","C":"...","D":"..."}}]}
+Nếu không thấy phương án của câu nào thì "options":{}. Nếu không đọc được câu nào thì {"items":[]}.`;
 
 const MULTI_QUESTION_PROMPT = `Bạn là hệ thống OCR chính xác cao chuyên đọc đề thi trắc nghiệm từ ảnh chụp hoặc trang PDF.
 Hãy trích xuất TẤT CẢ các câu hỏi trắc nghiệm xuất hiện trong ảnh này theo thứ tự từ trên xuống dưới.
@@ -67,13 +56,23 @@ function normalizeOptionsDict(rawOpts) {
   return cleaned;
 }
 
+const MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
+const modelCacheByKey = new Map();
+
 /**
  * Truy vấn danh sách model Gemini thực tế hỗ trợ generateContent từ API Key của người dùng.
- * Sắp xếp ưu tiên các model Flash nhanh & mới nhất cho OCR ảnh.
+ * Sắp xếp ưu tiên các model Flash nhanh & mới nhất cho OCR ảnh (có cache 10 phút).
  */
-export async function listAvailableGeminiModels(apiKey) {
+export async function listAvailableGeminiModels(apiKey, forceRefresh = false) {
   const key = String(apiKey || '').trim();
   if (!key) throw new Error('Chưa nhập Gemini API Key.');
+
+  if (!forceRefresh) {
+    const cached = modelCacheByKey.get(key);
+    if (cached && Date.now() - cached.ts < MODEL_CACHE_TTL_MS) {
+      return cached.models;
+    }
+  }
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}&pageSize=100`;
   const resp = await fetch(url);
@@ -98,8 +97,8 @@ export async function listAvailableGeminiModels(apiKey) {
     const n = name.toLowerCase();
     let sc = 0;
     if (n.includes('flash')) sc += 500;
-    if (n.includes('flash-lite') || n.includes('lite')) sc -= 15;
-    if (n.includes('pro')) sc += 200;
+    if (n.includes('flash-lite') || n.includes('lite')) sc += 15;
+    if (n.includes('pro')) sc += 150;
     if (n.includes('latest')) sc += 60;
     if (n.includes('preview') || n.includes('exp')) sc -= 20;
     if (n.includes('thinking') || n.includes('image-generation')) sc -= 150;
@@ -109,12 +108,33 @@ export async function listAvailableGeminiModels(apiKey) {
     return sc;
   };
 
-  return models.sort((a, b) => scoreModel(b) - scoreModel(a));
+  const sorted = models.sort((a, b) => scoreModel(b) - scoreModel(a));
+  modelCacheByKey.set(key, { ts: Date.now(), models: sorted });
+  return sorted;
 }
 
-async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, timeoutMs = 12000) {
+function shouldDisableThinking(modelName) {
+  const n = String(modelName || '').toLowerCase();
+  // Gemini 2.5 / 3 / flash-latest mặc định bật Thinking Mode gây trễ 3-8s cho tác vụ OCR đơn giản
+  if (n.includes('1.5') || n.includes('2.0')) return false;
+  return n.includes('2.5') || n.includes('flash-latest') || n.includes('flash-lite-latest') || n.includes('gemini-3');
+}
+
+async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, options = {}) {
   const cleanModel = String(modelName || '').replace(/^models\//, '').trim();
+  const timeoutMs = options.timeoutMs || 9000;
+  const maxOutputTokens = options.maxOutputTokens || 650;
+  const disableThinking = options.disableThinking !== undefined ? options.disableThinking : shouldDisableThinking(cleanModel);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const generationConfig = {
+    temperature: 0.0,
+    maxOutputTokens,
+    responseMimeType: 'application/json',
+  };
+  if (disableThinking) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -139,10 +159,7 @@ async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, timeoutMs =
             ],
           },
         ],
-        generationConfig: {
-          temperature: 0.0,
-          responseMimeType: 'application/json',
-        },
+        generationConfig,
       }),
     });
   } catch (netErr) {
@@ -158,6 +175,13 @@ async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, timeoutMs =
 
   if (!resp.ok) {
     const errText = await resp.text();
+    // Nếu model không hỗ trợ thinkingConfig (trả 400), thử lại ngay 1 lần không kèm thinkingConfig
+    if (resp.status === 400 && disableThinking && /thinking/i.test(errText)) {
+      return callGeminiOnce(base64Jpeg, apiKey, cleanModel, prompt, {
+        ...options,
+        disableThinking: false,
+      });
+    }
     const err = new Error(`Lỗi Gemini API (${resp.status}): ${errText.slice(0, 220)}`);
     err.status = resp.status;
     err.rawBody = errText;
@@ -171,10 +195,14 @@ async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, timeoutMs =
   return extractJsonObject(text);
 }
 
-async function callGeminiVisionWithAutoFallback(base64Jpeg, apiKey, requestedModel, prompt) {
+async function callGeminiVisionWithAutoFallback(base64Jpeg, apiKey, requestedModel, prompt, multi = false) {
   const initialModel = String(requestedModel || 'gemini-flash-latest').replace(/^models\//, '').trim();
+  const reqOpts = {
+    timeoutMs: multi ? 18000 : 10000,
+    maxOutputTokens: multi ? 2400 : 1400,
+  };
   try {
-    const raw = await callGeminiOnce(base64Jpeg, apiKey, initialModel, prompt, 12000);
+    const raw = await callGeminiOnce(base64Jpeg, apiKey, initialModel, prompt, reqOpts);
     return { raw, resolvedModel: initialModel, switched: false };
   } catch (err) {
     // Tự động chuyển sang model khả dụng khác khi bị 404 (không tồn tại), 503 (quá tải), 429 (rate limit), hoặc 504 (timeout)
@@ -190,15 +218,15 @@ async function callGeminiVisionWithAutoFallback(base64Jpeg, apiKey, requestedMod
     try {
       available = await listAvailableGeminiModels(apiKey);
     } catch {
-      available = ['gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'];
+      available = ['gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.0-flash-lite', 'gemini-2.0-flash'];
     }
-    const candidates = available.filter((m) => m !== initialModel).slice(0, 4);
+    const candidates = available.filter((m) => m !== initialModel).slice(0, 3);
     if (!candidates.length) throw err;
 
     let lastErr = err;
     for (const candidate of candidates) {
       try {
-        const raw = await callGeminiOnce(base64Jpeg, apiKey, candidate, prompt, 12000);
+        const raw = await callGeminiOnce(base64Jpeg, apiKey, candidate, prompt, reqOpts);
         // Chỉ lưu đổi model cố định khi model cũ bị 404 (không tồn tại); nếu 503 tạm thời vẫn trả kết quả ngay
         return { raw, resolvedModel: candidate, switched: err.status === 404 };
       } catch (e2) {
@@ -260,6 +288,7 @@ export async function extractFromImageVision(base64Jpeg, config = {}, multi = fa
     throw new Error('Chưa nhập API Key. Hãy bấm biểu tượng ⚙️ để dán Gemini API Key (khuyên dùng) hoặc OpenAI API Key.');
   }
 
+  const tAi0 = performance.now();
   const prompt = multi ? MULTI_QUESTION_PROMPT : SINGLE_QUESTION_PROMPT;
   let raw;
   let engine;
@@ -267,7 +296,7 @@ export async function extractFromImageVision(base64Jpeg, config = {}, multi = fa
   let modelSwitched = false;
 
   if (provider === 'gemini') {
-    const res = await callGeminiVisionWithAutoFallback(base64Jpeg, apiKey, config.model, prompt);
+    const res = await callGeminiVisionWithAutoFallback(base64Jpeg, apiKey, config.model, prompt, multi);
     raw = res.raw;
     resolvedModel = res.resolvedModel;
     modelSwitched = res.switched;
@@ -278,23 +307,27 @@ export async function extractFromImageVision(base64Jpeg, config = {}, multi = fa
     resolvedModel = model;
     engine = `OpenAI Vision (${model})`;
   }
+  const aiMs = Math.round(performance.now() - tAi0);
+
+  const list = Array.isArray(raw.items) ? raw.items : raw.question ? [raw] : [];
+  const items = list
+    .filter((it) => it && typeof it === 'object' && String(it.question || '').trim())
+    .map((it) => ({
+      question: String(it.question).trim(),
+      options: normalizeOptionsDict(it.options),
+    }));
 
   if (multi) {
-    const list = Array.isArray(raw.items) ? raw.items : raw.question ? [raw] : [];
-    const items = list
-      .filter((it) => it && typeof it === 'object' && String(it.question || '').trim())
-      .map((it) => ({
-        question: String(it.question).trim(),
-        options: normalizeOptionsDict(it.options),
-      }));
-    return { engine, items, resolvedModel, modelSwitched };
+    return { engine, items, resolvedModel, modelSwitched, aiMs };
   }
 
   return {
     engine,
-    question: String(raw.question || '').trim(),
-    options: normalizeOptionsDict(raw.options),
+    items,
+    question: items[0] ? items[0].question : '',
+    options: items[0] ? items[0].options : {},
     resolvedModel,
     modelSwitched,
+    aiMs,
   };
 }

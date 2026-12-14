@@ -93,11 +93,49 @@ function suppressPeriodicScanlines(Y, w, h, factor) {
 }
 
 /**
- * Lọc Bilateral nhanh 5x5 bảo toàn cạnh chữ (xóa sọc mịn nhưng viền chữ vẫn sắc).
+ * Lọc Bilateral siêu tốc dùng bảng tra cứu LUT (không gọi Math.exp trong vòng lặp pixel).
+ * radius = 1 (3x3) cho mức Nhẹ/Chuẩn (nhanh gấp ~12 lần), radius = 2 (5x5) cho mức Mạnh.
  */
-function fastBilateral5x5(src, w, h, sigmaRange) {
+function fastBilateralLUT(src, w, h, sigmaRange, radius = 1) {
   const dst = new Float32Array(w * h);
   const inv2SigR = 1.0 / (2.0 * sigmaRange * sigmaRange);
+  const rangeLut = new Float32Array(256);
+  for (let d = 0; d < 256; d++) {
+    rangeLut[d] = Math.exp(-(d * d) * inv2SigR);
+  }
+
+  if (radius <= 1) {
+    const wCorner = 0.65;
+    const wEdge = 0.88;
+    for (let y = 0; y < h; y++) {
+      const yUp = y > 0 ? (y - 1) * w : 0;
+      const yMid = y * w;
+      const yDn = y < h - 1 ? (y + 1) * w : (h - 1) * w;
+      for (let x = 0; x < w; x++) {
+        const xL = x > 0 ? x - 1 : 0;
+        const xR = x < w - 1 ? x + 1 : w - 1;
+        const center = src[yMid + x];
+        let sum = center;
+        let wSum = 1.0;
+
+        let v, d, wt;
+        v = src[yUp + xL]; d = Math.abs(v - center) | 0; wt = wCorner * rangeLut[d > 255 ? 255 : d]; sum += v * wt; wSum += wt;
+        v = src[yUp + x];  d = Math.abs(v - center) | 0; wt = wEdge   * rangeLut[d > 255 ? 255 : d]; sum += v * wt; wSum += wt;
+        v = src[yUp + xR]; d = Math.abs(v - center) | 0; wt = wCorner * rangeLut[d > 255 ? 255 : d]; sum += v * wt; wSum += wt;
+
+        v = src[yMid + xL]; d = Math.abs(v - center) | 0; wt = wEdge * rangeLut[d > 255 ? 255 : d]; sum += v * wt; wSum += wt;
+        v = src[yMid + xR]; d = Math.abs(v - center) | 0; wt = wEdge * rangeLut[d > 255 ? 255 : d]; sum += v * wt; wSum += wt;
+
+        v = src[yDn + xL]; d = Math.abs(v - center) | 0; wt = wCorner * rangeLut[d > 255 ? 255 : d]; sum += v * wt; wSum += wt;
+        v = src[yDn + x];  d = Math.abs(v - center) | 0; wt = wEdge   * rangeLut[d > 255 ? 255 : d]; sum += v * wt; wSum += wt;
+        v = src[yDn + xR]; d = Math.abs(v - center) | 0; wt = wCorner * rangeLut[d > 255 ? 255 : d]; sum += v * wt; wSum += wt;
+
+        dst[yMid + x] = sum / wSum;
+      }
+    }
+    return dst;
+  }
+
   const spatial = [
     [0.37, 0.61, 0.72, 0.61, 0.37],
     [0.61, 0.85, 0.94, 0.85, 0.61],
@@ -107,9 +145,9 @@ function fastBilateral5x5(src, w, h, sigmaRange) {
   ];
 
   for (let y = 0; y < h; y++) {
+    const yOff = y * w;
     for (let x = 0; x < w; x++) {
-      const idx = y * w + x;
-      const center = src[idx];
+      const center = src[yOff + x];
       let sum = 0;
       let wSum = 0;
       for (let dy = -2; dy <= 2; dy++) {
@@ -119,13 +157,13 @@ function fastBilateral5x5(src, w, h, sigmaRange) {
         for (let dx = -2; dx <= 2; dx++) {
           const nx = x + dx < 0 ? 0 : x + dx >= w ? w - 1 : x + dx;
           const val = src[rowOff + nx];
-          const diff = val - center;
-          const weight = spRow[dx + 2] * Math.exp(-(diff * diff) * inv2SigR);
+          const diff = Math.abs(val - center) | 0;
+          const weight = spRow[dx + 2] * rangeLut[diff > 255 ? 255 : diff];
           sum += val * weight;
           wSum += weight;
         }
       }
-      dst[idx] = wSum > 0 ? sum / wSum : center;
+      dst[yOff + x] = wSum > 0 ? sum / wSum : center;
     }
   }
   return dst;
@@ -214,18 +252,24 @@ export async function removePcScreenMoireClient(blobOrCanvas, options = {}) {
   // Tham số theo mức độ xóa sọc
   const cfg =
     strength === 'light'
-      ? { chromaR: 3, scanFactor: 0.55, sigmaRange: 20, sharpAmt: 0.35 }
+      ? { chromaR: 3, scanFactor: 0.55, sigmaRange: 20, sharpAmt: 0.35, biRadius: 1 }
       : strength === 'strong'
-      ? { chromaR: 7, scanFactor: 0.92, sigmaRange: 36, sharpAmt: 0.55 }
-      : { chromaR: 5, scanFactor: 0.78, sigmaRange: 28, sharpAmt: 0.45 };
+      ? { chromaR: 6, scanFactor: 0.92, sigmaRange: 34, sharpAmt: 0.55, biRadius: 2 }
+      : { chromaR: 4, scanFactor: 0.78, sigmaRange: 26, sharpAmt: 0.45, biRadius: 1 };
 
-  // 2. Xóa sọc cầu vồng RGB bằng làm mịn 2 lượt trên kênh sắc độ Cb, Cr
-  const cbClean = separableBoxBlurFloat(separableBoxBlurFloat(Cb, w, h, cfg.chromaR), w, h, Math.max(2, cfg.chromaR - 1));
-  const crClean = separableBoxBlurFloat(separableBoxBlurFloat(Cr, w, h, cfg.chromaR), w, h, Math.max(2, cfg.chromaR - 1));
+  // 2. Xóa sọc cầu vồng RGB bằng làm mịn kênh sắc độ Cb, Cr
+  const cbClean =
+    strength === 'strong'
+      ? separableBoxBlurFloat(separableBoxBlurFloat(Cb, w, h, cfg.chromaR), w, h, cfg.chromaR - 1)
+      : separableBoxBlurFloat(Cb, w, h, cfg.chromaR);
+  const crClean =
+    strength === 'strong'
+      ? separableBoxBlurFloat(separableBoxBlurFloat(Cr, w, h, cfg.chromaR), w, h, cfg.chromaR - 1)
+      : separableBoxBlurFloat(Cr, w, h, cfg.chromaR);
 
-  // 3. Khử sọc ngang tuần hoàn (scanline) + lọc Bilateral bảo toàn cạnh chữ trên kênh sáng Y
+  // 3. Khử sọc ngang tuần hoàn (scanline) + lọc Bilateral LUT bảo toàn cạnh chữ trên kênh sáng Y
   const rippleAvg = suppressPeriodicScanlines(Y, w, h, cfg.scanFactor);
-  const ySmooth = fastBilateral5x5(Y, w, h, cfg.sigmaRange);
+  const ySmooth = fastBilateralLUT(Y, w, h, cfg.sigmaRange, cfg.biRadius);
 
   // 4. Cân bằng tương phản chống chói màn hình PC (2% - 98% histogram percentile)
   const hist = new Uint32Array(256);

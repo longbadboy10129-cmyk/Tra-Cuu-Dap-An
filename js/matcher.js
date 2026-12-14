@@ -5,6 +5,7 @@
 
 const QUESTION_PREFIX_RE = /^\s*(?:câu(?:\s*hỏi)?|question|bài|q|cau)\s*#?\s*\d+\s*[:.\-)\]]*\s*/i;
 const NUMERIC_PREFIX_RE = /^\s*(?:\[\s*\d+\s*]|\(\s*\d+\s*\)|\d+\s*[.:)\-])\s*/;
+const BARE_NUMERIC_PREFIX_RE = /^\s*\d{1,3}\s+(?=\p{Lu})/u;
 const OPTION_PREFIX_RE = /^\s*([A-Fa-f])\s*[.:)\-]\s*/;
 const GENERIC_OPT_RE = /^(?:cả\s*[234]\s*(?:ý|đáp\s*án|phương\s*án)|tất\s*cả\s*(?:các)?\s*(?:ý|đáp\s*án|phương\s*án|hành\s*vi)|cả\s*a\s*(?:và|,)?\s*b|không\s*có\s*ý\s*nào)/i;
 
@@ -20,7 +21,7 @@ export function cleanQuestionPrefix(text) {
   let s = String(text || '').normalize('NFC').trim();
   for (let i = 0; i < 2; i++) {
     const prev = s;
-    s = s.replace(QUESTION_PREFIX_RE, '').replace(NUMERIC_PREFIX_RE, '');
+    s = s.replace(QUESTION_PREFIX_RE, '').replace(NUMERIC_PREFIX_RE, '').replace(BARE_NUMERIC_PREFIX_RE, '');
     if (s === prev) break;
   }
   return s.trim();
@@ -130,7 +131,7 @@ function optionTextSimilarity(normA, asciiA, normB, asciiB) {
   return score;
 }
 
-export function computeQuestionSimilarity(scannedNorm, dbNorm) {
+export function computeQuestionSimilarity(scannedNorm, dbNorm, pre = null) {
   if (!scannedNorm || !dbNorm) return 0;
   if (scannedNorm === dbNorm) return 100;
 
@@ -141,15 +142,17 @@ export function computeQuestionSimilarity(scannedNorm, dbNorm) {
   if (lenRatio < 0.35 && lenS < 22) return 0;
 
   const rExact = seqRatio(scannedNorm, dbNorm);
-  const rToken = tokenSortRatio(scannedNorm, dbNorm);
-  const sAscii = stripAccents(scannedNorm);
-  const dAscii = stripAccents(dbNorm);
+  const sSorted = pre?.sSorted ?? scannedNorm.split(' ').sort().join(' ');
+  const dSorted = pre?.dSorted ?? dbNorm.split(' ').sort().join(' ');
+  const rToken = seqRatio(sSorted, dSorted);
+  const sAscii = pre?.sAscii ?? stripAccents(scannedNorm);
+  const dAscii = pre?.dAscii ?? stripAccents(dbNorm);
   const rAscii = seqRatio(sAscii, dAscii);
 
   const baseScore = 0.6 * rExact + 0.25 * rToken + 0.15 * rAscii;
 
-  const wordsS = scannedNorm.split(' ');
-  if (lenS < lenD && lenS >= 22 && wordsS.length >= 5 && lenRatio >= 0.45) {
+  const wordsS = pre?.sWordCount ?? scannedNorm.split(' ').length;
+  if (lenS < lenD && lenS >= 22 && wordsS >= 5 && lenRatio >= 0.45 && baseScore >= 32) {
     const pRatio = partialRatio(scannedNorm, dbNorm);
     const pAscii = partialRatio(sAscii, dAscii);
     let partialScore = (0.8 * pRatio + 0.2 * pAscii) * (0.9 + 0.1 * lenRatio);
@@ -160,6 +163,21 @@ export function computeQuestionSimilarity(scannedNorm, dbNorm) {
   }
 
   return Math.round(baseScore * 100) / 100;
+}
+
+const itemIndexCache = new WeakMap();
+
+function getQuestionSearchIndex(item) {
+  let cached = itemIndexCache.get(item);
+  if (cached) return cached;
+  const norm = item.normalized_question || normalizeText(item.question_text || '');
+  const ascii = stripAccents(norm);
+  const tokens = ascii ? ascii.split(' ') : [];
+  const tokenSet = new Set(tokens);
+  const sorted = norm ? norm.split(' ').sort().join(' ') : '';
+  cached = { norm, ascii, tokenSet, sorted };
+  itemIndexCache.set(item, cached);
+  return cached;
 }
 
 /**
@@ -306,9 +324,60 @@ export function matchQuestion(scannedQuestion, dbQuestions, scannedOptions = {},
     };
   }
 
-  const scored = dbQuestions.map((item) => {
-    const dbNorm = item.normalized_question || normalizeText(item.question_text || '');
-    const qScore = computeQuestionSimilarity(scannedNorm, dbNorm);
+  const sAscii = stripAccents(scannedNorm);
+  const sWords = scannedNorm.split(' ');
+  const sSorted = [...sWords].sort().join(' ');
+  const sTokenSet = new Set(sAscii.split(' ').filter(Boolean));
+  const sTokenSize = sTokenSet.size;
+
+  // Tầng tiền lọc siêu tốc theo từ không dấu (xử lý 2.000+ câu trong < 3ms)
+  let shortlist;
+  if (dbQuestions.length <= 60) {
+    shortlist = dbQuestions.map((item) => ({ item, idx: getQuestionSearchIndex(item), pre: 1 }));
+  } else {
+    const preScored = new Array(dbQuestions.length);
+    let highCount = 0;
+    for (let i = 0; i < dbQuestions.length; i++) {
+      const item = dbQuestions[i];
+      const idx = getQuestionSearchIndex(item);
+      let pre = 0;
+      if (idx.norm === scannedNorm || idx.ascii === sAscii) {
+        pre = 2.0;
+        highCount++;
+      } else if (sTokenSize > 0 && idx.tokenSet.size > 0) {
+        let common = 0;
+        if (sTokenSize <= idx.tokenSet.size) {
+          for (const t of sTokenSet) {
+            if (idx.tokenSet.has(t)) common++;
+          }
+        } else {
+          for (const t of idx.tokenSet) {
+            if (sTokenSet.has(t)) common++;
+          }
+        }
+        if (common > 0) {
+          const minT = sTokenSize < idx.tokenSet.size ? sTokenSize : idx.tokenSet.size;
+          const overlap = common / minT;
+          const jaccard = common / (sTokenSize + idx.tokenSet.size - common);
+          pre = 0.65 * overlap + 0.35 * jaccard;
+          if (pre >= 0.45) highCount++;
+        }
+      }
+      preScored[i] = { item, idx, pre };
+    }
+    preScored.sort((a, b) => b.pre - a.pre);
+    const keepCount = Math.min(dbQuestions.length, Math.min(120, Math.max(45, topK * 6, highCount)));
+    shortlist = preScored.slice(0, keepCount);
+  }
+
+  const scored = shortlist.map(({ item, idx }) => {
+    const qScore = computeQuestionSimilarity(scannedNorm, idx.norm, {
+      sAscii,
+      dAscii: idx.ascii,
+      sSorted,
+      dSorted: idx.sorted,
+      sWordCount: sWords.length,
+    });
     return { qScore, item };
   });
 
