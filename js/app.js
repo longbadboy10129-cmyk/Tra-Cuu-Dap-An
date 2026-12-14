@@ -14,6 +14,7 @@ import { scanPdfDocumentClient } from './pdf_scanner.js';
 import {
   clearScanHistory,
   createDatasetWithQuestions,
+  deduplicateAllStoredQuestions,
   deleteDataset,
   getActiveQuestions,
   listDatasets,
@@ -698,12 +699,15 @@ async function refreshDatasetsUI() {
 async function handleSelectImportFile(file) {
   state.selectedImportFile = file;
   const previewBox = document.getElementById('importPreviewBox');
+  const sheetRow = document.getElementById('importSheetRow');
+  const sheetSel = document.getElementById('importSheetSelect');
   document.getElementById('importDatasetName').value = file.name.replace(/\.[^.]+$/, '');
 
   if (file.name.toLowerCase().endsWith('.json')) {
     previewBox.classList.remove('hidden');
-    document.getElementById('importQCol').innerHTML = '<option value="">Tự động (JSON)</option>';
-    document.getElementById('importACol').innerHTML = '<option value="">Tự động (JSON)</option>';
+    sheetRow.classList.add('hidden');
+    document.getElementById('importQCol').innerHTML = '<option value="auto">Tự động (JSON)</option>';
+    document.getElementById('importACol').innerHTML = '<option value="auto">Tự động (JSON)</option>';
     document.getElementById('importDetectInfo').textContent = 'File JSON — sẵn sàng lưu vào bộ nhớ máy.';
     return;
   }
@@ -711,21 +715,42 @@ async function handleSelectImportFile(file) {
   try {
     const info = await previewSourceFile(file);
     const headers = info.headers || [];
-    const optionsHtml = headers
-      .map((h, i) => `<option value="${i}">Cột ${i + 1}: ${escapeHtml(h)}</option>`)
-      .join('');
+    const sheets = info.sheets || [];
+    const multiSheet = sheets.length > 1;
+
+    if (multiSheet) {
+      sheetRow.classList.remove('hidden');
+      sheetSel.innerHTML =
+        `<option value="ALL">📚 Tất cả ${sheets.length} sheet (Tổng ~${info.total_rows} dòng)</option>` +
+        sheets.map((s) => `<option value="${escapeHtml(s.name)}">Sheet: ${escapeHtml(s.name)} (~${s.total_rows} dòng)</option>`).join('');
+      sheetSel.value = 'ALL';
+    } else {
+      sheetRow.classList.add('hidden');
+      sheetSel.innerHTML = '<option value="ALL">Tất cả</option>';
+    }
+
+    const colOptionsHtml =
+      (multiSheet ? '<option value="auto">✨ Tự động nhận diện riêng từng sheet (Khuyên dùng)</option>' : '') +
+      headers.map((h, i) => `<option value="${i}">Cột ${i + 1}: ${escapeHtml(h)}</option>`).join('');
 
     const qSel = document.getElementById('importQCol');
     const aSel = document.getElementById('importACol');
-    qSel.innerHTML = optionsHtml;
-    aSel.innerHTML = optionsHtml;
-    qSel.value = String(info.question_col ?? 0);
-    aSel.value = String(info.answer_col ?? 1);
+    qSel.innerHTML = colOptionsHtml;
+    aSel.innerHTML = colOptionsHtml;
+
+    if (multiSheet) {
+      qSel.value = 'auto';
+      aSel.value = 'auto';
+    } else {
+      qSel.value = String(info.question_col ?? 0);
+      aSel.value = String(info.answer_col ?? 1);
+    }
 
     const optKeys = Object.keys(info.option_cols || {});
+    const sheetNamesText = multiSheet ? ` · Các sheet: ${sheets.map((s) => `${s.name} (${s.total_rows})`).join(', ')}` : '';
     document.getElementById('importDetectInfo').textContent =
-      `Phát hiện ${info.total_rows} dòng dữ liệu` +
-      (optKeys.length ? ` · Tự động nhận diện các cột đáp án: ${optKeys.join(', ')} (chống đảo đáp án hoàn chỉnh!)` : '');
+      `Phát hiện ${sheets.length} sheet, tổng ~${info.total_rows} dòng${sheetNamesText}` +
+      (optKeys.length ? ` · Tự động nhận cột đáp án: ${optKeys.join(', ')}` : '');
     previewBox.classList.remove('hidden');
   } catch (err) {
     showToast(err.message, 3500);
@@ -736,17 +761,27 @@ async function confirmImportDataset() {
   if (!state.selectedImportFile) return;
   const btn = document.getElementById('btnConfirmImport');
   btn.disabled = true;
-  btn.textContent = 'Đang lưu vào bộ nhớ máy...';
+  btn.textContent = 'Đang đọc hết các sheet & lưu...';
 
   try {
-    const items = await parseSourceFile(state.selectedImportFile, {
+    const sheetSel = document.getElementById('importSheetSelect');
+    const parsed = await parseSourceFile(state.selectedImportFile, {
+      sheetName: sheetSel ? sheetSel.value : 'ALL',
       questionCol: document.getElementById('importQCol').value,
       answerCol: document.getElementById('importACol').value,
     });
+    const items = parsed.items || [];
+    const sheetStats = parsed.sheet_stats || [];
     const name = document.getElementById('importDatasetName').value.trim() || state.selectedImportFile.name;
-    const res = await createDatasetWithQuestions(name, state.selectedImportFile.name, items);
+    const res = await createDatasetWithQuestions(name, state.selectedImportFile.name, items, { deduplicate: true });
 
-    showToast(`Đã lưu ${res.imported_count} câu hỏi vào bộ nhớ iPhone!`, 3200);
+    const sheetMsg = sheetStats.length > 1 ? ` từ ${sheetStats.length} sheet` : '';
+    const mergeMsg = res.total_merged > 0 ? ` · Đã gộp ${res.total_merged} câu trùng` : '';
+    if (res.imported_count === 0 && res.total_merged > 0) {
+      showToast(`Toàn bộ ${res.total_merged} câu đã có sẵn (trùng câu hỏi & đáp án) — đã tự động gộp!`, 4200);
+    } else {
+      showToast(`Đã lưu ${res.imported_count} câu mới${sheetMsg}${mergeMsg}!`, 4000);
+    }
     document.getElementById('importPreviewBox').classList.add('hidden');
     document.getElementById('datasetFileInput').value = '';
     state.selectedImportFile = null;
@@ -762,8 +797,24 @@ async function confirmImportDataset() {
 
 async function loadSampleDataset() {
   const items = getSampleQuestionObjects();
-  const res = await createDatasetWithQuestions('Bộ đề mẫu CNTT (Test nhanh)', 'de_mau_cntt.xlsx', items);
-  showToast(`Đã nạp ${res.imported_count} câu hỏi mẫu vào bộ nhớ máy!`, 3000);
+  const res = await createDatasetWithQuestions('Bộ đề mẫu CNTT (Test nhanh)', 'de_mau_cntt.xlsx', items, { deduplicate: true });
+  if (res.imported_count === 0 && res.total_merged > 0) {
+    showToast(`Bộ mẫu đã có sẵn trong kho (${res.total_merged} câu trùng đã được gộp)!`, 3200);
+  } else {
+    const mergeMsg = res.total_merged > 0 ? ` · Gộp ${res.total_merged} câu trùng` : '';
+    showToast(`Đã nạp ${res.imported_count} câu hỏi mẫu vào bộ nhớ máy${mergeMsg}!`, 3200);
+  }
+  await refreshDatasetsUI();
+  await renderDbSearch();
+}
+
+async function handleDedupeAll() {
+  const res = await deduplicateAllStoredQuestions();
+  if (res.removed_duplicates === 0) {
+    showToast(`Kho sạch đẹp — không có câu nào trùng (đang có ${res.remaining_questions} câu).`, 3000);
+  } else {
+    showToast(`Đã gộp ${res.removed_duplicates} câu trùng (câu hỏi & đáp án) · Còn ${res.remaining_questions} câu duy nhất!`, 3800);
+  }
   await refreshDatasetsUI();
   await renderDbSearch();
 }
@@ -1060,6 +1111,7 @@ function bindEvents() {
   });
   document.getElementById('btnConfirmImport').addEventListener('click', confirmImportDataset);
   document.getElementById('btnLoadSample').addEventListener('click', loadSampleDataset);
+  document.getElementById('btnDedupeAll').addEventListener('click', handleDedupeAll);
   document.getElementById('btnDownloadSampleXlsx').addEventListener('click', () => {
     try {
       downloadSampleExcel();

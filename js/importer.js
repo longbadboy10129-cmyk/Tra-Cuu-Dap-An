@@ -1,6 +1,6 @@
 /**
- * Đọc file Excel (.xlsx, .xls), CSV (.csv, .tsv), JSON trực tiếp trên iPhone bằng SheetJS.
- * Tự động nhận diện cột Câu hỏi, A/B/C/D, Đáp án đúng và tạo file Excel mẫu.
+ * Đọc file Excel (.xlsx, .xls - hỗ trợ đọc TẤT CẢ các sheet), CSV (.csv, .tsv), JSON trực tiếp trên iPhone bằng SheetJS.
+ * Tự động nhận diện cột Câu hỏi, A/B/C/D, Đáp án đúng cho từng sheet và tạo file Excel mẫu.
  */
 
 import { cleanOptionPrefix, normalizeText, stripAccents } from './matcher.js';
@@ -37,7 +37,10 @@ function normHeader(val) {
     .trim();
 }
 
-async function readTableRows(file) {
+/**
+ * Đọc toàn bộ các sheet trong file Excel/CSV -> trả về mảng [{ name, rows }]
+ */
+async function readAllSheetsRows(file) {
   const lower = (file.name || '').toLowerCase();
   if (!window.XLSX) {
     throw new Error('Thư viện đọc Excel (SheetJS) chưa sẵn sàng.');
@@ -52,17 +55,23 @@ async function readTableRows(file) {
     workbook = window.XLSX.read(buf, { type: 'array' });
   }
 
-  const firstSheet = workbook.SheetNames[0];
-  if (!firstSheet) return [];
-  const rawRows = window.XLSX.utils.sheet_to_json(workbook.Sheets[firstSheet], {
-    header: 1,
-    defval: '',
-    blankrows: false,
-  });
-
-  return rawRows
-    .map((r) => r.map((c) => String(c ?? '').trim()))
-    .filter((r) => r.some((c) => c.length > 0));
+  const sheets = [];
+  for (const sheetName of workbook.SheetNames || []) {
+    const ws = workbook.Sheets[sheetName];
+    if (!ws) continue;
+    const rawRows = window.XLSX.utils.sheet_to_json(ws, {
+      header: 1,
+      defval: '',
+      blankrows: false,
+    });
+    const rows = rawRows
+      .map((r) => r.map((c) => String(c ?? '').trim()))
+      .filter((r) => r.some((c) => c.length > 0));
+    if (rows.length > 0) {
+      sheets.push({ name: sheetName, rows });
+    }
+  }
+  return sheets;
 }
 
 export function detectColumns(rows) {
@@ -159,9 +168,82 @@ function resolveAnswerEntry(rawAnswer, options) {
   return { answerText: ans, originalLabel: '' };
 }
 
+function extractItemsFromSheet(sheetName, rows, overrides = {}) {
+  const detected = detectColumns(rows);
+  const useHeader = overrides.hasHeader !== undefined ? overrides.hasHeader : detected.has_header;
+  const qIdx =
+    overrides.questionCol !== undefined && overrides.questionCol !== '' && overrides.questionCol !== 'auto'
+      ? Number(overrides.questionCol)
+      : detected.question_col;
+  const aIdx =
+    overrides.answerCol !== undefined && overrides.answerCol !== '' && overrides.answerCol !== 'auto'
+      ? Number(overrides.answerCol)
+      : detected.answer_col;
+  const optCols = detected.option_cols;
+  const expIdx = detected.explanation_col;
+
+  const dataRows = useHeader ? rows.slice(1) : rows;
+  const items = [];
+
+  for (const row of dataRows) {
+    if (qIdx >= row.length || aIdx >= row.length) continue;
+    const qText = String(row[qIdx] || '').trim();
+    const rawAns = String(row[aIdx] || '').trim();
+    if (!qText || !rawAns) continue;
+
+    const options = {};
+    for (const [letter, colIdx] of Object.entries(optCols)) {
+      if (colIdx < row.length && String(row[colIdx] || '').trim()) {
+        options[letter] = cleanOptionPrefix(String(row[colIdx]).trim());
+      }
+    }
+
+    const { answerText, originalLabel } = resolveAnswerEntry(rawAns, options);
+    const explanation = expIdx !== null && expIdx < row.length ? String(row[expIdx] || '').trim() : '';
+
+    items.push({
+      question_text: qText,
+      normalized_question: normalizeText(qText),
+      answer_text: answerText,
+      original_label: originalLabel,
+      options,
+      explanation,
+      sheet_name: sheetName,
+    });
+  }
+  return items;
+}
+
 export async function previewSourceFile(file) {
-  const rows = await readTableRows(file);
-  return detectColumns(rows);
+  const sheets = await readAllSheetsRows(file);
+  if (!sheets.length) {
+    throw new Error('File Excel/CSV không có dữ liệu trong bất kỳ sheet nào.');
+  }
+
+  const sheetSummaries = sheets.map((s) => {
+    const det = detectColumns(s.rows);
+    return {
+      name: s.name,
+      total_rows: det.total_rows,
+      headers: det.headers,
+      question_col: det.question_col,
+      answer_col: det.answer_col,
+      option_cols: det.option_cols,
+    };
+  });
+
+  const primary = sheetSummaries[0];
+  const totalRowsAll = sheetSummaries.reduce((acc, s) => acc + s.total_rows, 0);
+
+  return {
+    sheet_count: sheetSummaries.length,
+    sheets: sheetSummaries,
+    headers: primary.headers,
+    question_col: primary.question_col,
+    answer_col: primary.answer_col,
+    option_cols: primary.option_cols,
+    total_rows: totalRowsAll,
+  };
 }
 
 export async function parseSourceFile(file, overrides = {}) {
@@ -194,56 +276,37 @@ export async function parseSourceFile(file, overrides = {}) {
           original_label: originalLabel || String(entry.original_label || '').toUpperCase().slice(0, 1),
           options: cleanOpts,
           explanation: String(entry.explanation || '').trim(),
+          sheet_name: 'JSON',
         });
       }
     }
     if (!items.length) throw new Error('Không tìm thấy câu hỏi hợp lệ trong file JSON.');
-    return items;
+    return { items, sheet_stats: [{ name: 'JSON', count: items.length }] };
   }
 
-  const rows = await readTableRows(file);
-  if (!rows.length) throw new Error('File Excel/CSV không có dữ liệu.');
+  const sheets = await readAllSheetsRows(file);
+  if (!sheets.length) throw new Error('File Excel/CSV không có dữ liệu.');
 
-  const detected = detectColumns(rows);
-  const useHeader = overrides.hasHeader !== undefined ? overrides.hasHeader : detected.has_header;
-  const qIdx = overrides.questionCol !== undefined && overrides.questionCol !== '' ? Number(overrides.questionCol) : detected.question_col;
-  const aIdx = overrides.answerCol !== undefined && overrides.answerCol !== '' ? Number(overrides.answerCol) : detected.answer_col;
-  const optCols = detected.option_cols;
-  const expIdx = detected.explanation_col;
+  const selectedSheet = overrides.sheetName || 'ALL';
+  const targetSheets = selectedSheet === 'ALL' ? sheets : sheets.filter((s) => s.name === selectedSheet);
 
-  const dataRows = useHeader ? rows.slice(1) : rows;
-  const items = [];
+  const allItems = [];
+  const sheetStats = [];
 
-  for (const row of dataRows) {
-    if (qIdx >= row.length || aIdx >= row.length) continue;
-    const qText = String(row[qIdx] || '').trim();
-    const rawAns = String(row[aIdx] || '').trim();
-    if (!qText || !rawAns) continue;
-
-    const options = {};
-    for (const [letter, colIdx] of Object.entries(optCols)) {
-      if (colIdx < row.length && String(row[colIdx] || '').trim()) {
-        options[letter] = cleanOptionPrefix(String(row[colIdx]).trim());
-      }
+  for (const s of targetSheets) {
+    // Nếu đang đọc tất cả các sheet và người dùng để 'auto', tự động nhận diện cột chuẩn cho từng sheet riêng biệt
+    const sheetItems = extractItemsFromSheet(s.name, s.rows, overrides);
+    if (sheetItems.length > 0) {
+      allItems.push(...sheetItems);
+      sheetStats.push({ name: s.name, count: sheetItems.length });
     }
-
-    const { answerText, originalLabel } = resolveAnswerEntry(rawAns, options);
-    const explanation = expIdx !== null && expIdx < row.length ? String(row[expIdx] || '').trim() : '';
-
-    items.push({
-      question_text: qText,
-      normalized_question: normalizeText(qText),
-      answer_text: answerText,
-      original_label: originalLabel,
-      options,
-      explanation,
-    });
   }
 
-  if (!items.length) {
-    throw new Error('Không trích xuất được câu hỏi hợp lệ nào. Hãy chọn lại đúng cột Câu hỏi và Đáp án.');
+  if (!allItems.length) {
+    throw new Error('Không trích xuất được câu hỏi hợp lệ nào từ các sheet. Hãy kiểm tra lại cột Câu hỏi và Đáp án.');
   }
-  return items;
+
+  return { items: allItems, sheet_stats: sheetStats };
 }
 
 export const SAMPLE_DATASET_ROWS = [
@@ -333,6 +396,7 @@ export function getSampleQuestionObjects() {
       original_label: originalLabel,
       options,
       explanation: r[6],
+      sheet_name: 'BoDeMau',
     };
   });
 }
@@ -341,8 +405,10 @@ export function downloadSampleExcel() {
   if (!window.XLSX) {
     throw new Error('Không tìm thấy thư viện SheetJS.');
   }
-  const ws = window.XLSX.utils.aoa_to_sheet(SAMPLE_DATASET_ROWS);
   const wb = window.XLSX.utils.book_new();
-  window.XLSX.utils.book_append_sheet(wb, ws, 'BoDeMau');
-  window.XLSX.writeFile(wb, 'mau_nguon_dap_an.xlsx');
+  const ws1 = window.XLSX.utils.aoa_to_sheet(SAMPLE_DATASET_ROWS.slice(0, 5));
+  const ws2 = window.XLSX.utils.aoa_to_sheet([SAMPLE_DATASET_ROWS[0], ...SAMPLE_DATASET_ROWS.slice(5)]);
+  window.XLSX.utils.book_append_sheet(wb, ws1, 'Phan1_Mang_CSDL');
+  window.XLSX.utils.book_append_sheet(wb, ws2, 'Phan2_KTPM_SQL');
+  window.XLSX.writeFile(wb, 'mau_nguon_dap_an_nhieu_sheet.xlsx');
 }

@@ -14,7 +14,7 @@
   - Tự loại bỏ số thứ tự câu, tính độ khớp chặt chẽ ≥ 90%.
   - So sánh nội dung đáp án đúng trong kho gốc với các phương án A/B/C/D đọc được trên PC → hiển thị ngay **`PC: CHỌN C`** kèm cảnh báo **`🔀 Đã đảo (gốc A)`** và phần đầu câu hỏi/đáp án rút gọn.
 - **Tra cứu Ảnh & File PDF trực tiếp trên iPhone**:
-  - Đọc file Excel (`.xlsx`, `.xls`), CSV (`.csv`), JSON bằng **SheetJS** tích hợp sẵn.
+  - Đọc **toàn bộ các sheet** trong file Excel (`.xlsx`, `.xls`), CSV (`.csv`), JSON bằng **SheetJS** tích hợp sẵn; tự động **lọc và gộp các câu trùng nhau cả câu hỏi lẫn đáp án** giữa các sheet và giữa nhiều file tải lên.
   - Tra cứu hàng loạt file `.pdf` bằng **PDF.js** (PDF văn bản chạy tức thì offline không tốn API; PDF ảnh scan tự động gửi AI Vision).
 
 ## 🚀 Đưa lên GitHub Pages và cài lên iPhone (3 bước)

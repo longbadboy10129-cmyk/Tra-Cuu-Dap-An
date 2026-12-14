@@ -1,7 +1,9 @@
 /**
  * Lưu trữ cục bộ bền vững trên bộ nhớ iPhone/Android bằng IndexedDB.
- * Hoạt động độc lập 100% không cần máy chủ backend.
+ * Hỗ trợ đọc/lưu nhiều bộ đề và tự động lọc & gộp câu trùng nhau cả câu hỏi lẫn đáp án giữa các file.
  */
+
+import { cleanOptionPrefix, normalizeText } from './matcher.js';
 
 const DB_NAME = 'pc_answer_scanner_standalone_v1';
 const DB_VERSION = 1;
@@ -46,38 +48,179 @@ function txDone(tx) {
   });
 }
 
-export async function createDatasetWithQuestions(name, sourceFilename, questions) {
+export function buildDedupKey(questionText, answerText, normalizedQuestion = '') {
+  const qNorm = normalizedQuestion || normalizeText(questionText || '');
+  const aNorm = normalizeText(cleanOptionPrefix(answerText || ''), false);
+  return `${qNorm}|||${aNorm}`;
+}
+
+/**
+ * Gộp thông tin bổ sung (options A/B/C/D, original_label, explanation) từ bản trùng vào bản chính.
+ * Trả về true nếu bản chính có cập nhật thêm thông tin mới.
+ */
+function mergeQuestionMetadata(target, incoming) {
+  let changed = false;
+  const targetOpts = target.options || {};
+  const incomingOpts = incoming.options || {};
+  if (Object.keys(incomingOpts).length > Object.keys(targetOpts).length) {
+    target.options = { ...targetOpts, ...incomingOpts };
+    changed = true;
+  }
+  if (!target.original_label && incoming.original_label) {
+    target.original_label = incoming.original_label;
+    changed = true;
+  }
+  if ((!target.explanation || incoming.explanation.length > target.explanation.length) && incoming.explanation) {
+    target.explanation = incoming.explanation;
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * Lưu bộ dữ liệu mới và tự động lọc/gộp các câu trùng cả câu hỏi lẫn đáp án:
+ * - Gộp trùng giữa các sheet trong cùng file.
+ * - Gộp trùng với toàn bộ câu hỏi đã lưu từ các file trước đó trong kho.
+ */
+export async function createDatasetWithQuestions(name, sourceFilename, questions, options = {}) {
+  const deduplicateWithExisting = options.deduplicate !== false;
   const db = await openDB();
   const tx = db.transaction(['datasets', 'questions'], 'readwrite');
   const dsStore = tx.objectStore('datasets');
   const qStore = tx.objectStore('questions');
   const now = new Date().toISOString();
 
-  const dsId = await reqToPromise(
-    dsStore.add({
-      name: (name || 'Bộ đề mới').trim(),
-      source_filename: sourceFilename || '',
-      is_active: true,
-      question_count: questions.length,
-      created_at: now,
-    })
-  );
+  // 1. Lập chỉ mục toàn bộ câu hỏi đang có trong kho để gộp trùng giữa các file
+  const existingMap = new Map();
+  if (deduplicateWithExisting) {
+    const existingQs = await reqToPromise(qStore.getAll());
+    for (const eq of existingQs) {
+      const key = buildDedupKey(eq.question_text, eq.answer_text, eq.normalized_question);
+      if (!existingMap.has(key)) {
+        existingMap.set(key, eq);
+      }
+    }
+  }
+
+  // 2. Gộp trùng trong file mới và đối chiếu với kho hiện có
+  const newUniqueMap = new Map();
+  let mergedInFile = 0;
+  let mergedWithExisting = 0;
 
   for (const item of questions) {
-    qStore.add({
-      dataset_id: dsId,
-      question_text: item.question_text,
-      normalized_question: item.normalized_question,
-      answer_text: item.answer_text,
-      original_label: item.original_label || '',
-      options: item.options || {},
-      explanation: item.explanation || '',
-      created_at: now,
-    });
+    const key = buildDedupKey(item.question_text, item.answer_text, item.normalized_question);
+    if (!key || key === '|||') continue;
+
+    if (deduplicateWithExisting && existingMap.has(key)) {
+      const existingRec = existingMap.get(key);
+      if (mergeQuestionMetadata(existingRec, item)) {
+        qStore.put(existingRec);
+      }
+      mergedWithExisting++;
+      continue;
+    }
+
+    if (newUniqueMap.has(key)) {
+      mergeQuestionMetadata(newUniqueMap.get(key), item);
+      mergedInFile++;
+      continue;
+    }
+
+    newUniqueMap.set(key, { ...item });
+  }
+
+  const finalNewItems = Array.from(newUniqueMap.values());
+  let dsId = null;
+
+  if (finalNewItems.length > 0) {
+    dsId = await reqToPromise(
+      dsStore.add({
+        name: (name || 'Bộ đề mới').trim(),
+        source_filename: sourceFilename || '',
+        is_active: true,
+        question_count: finalNewItems.length,
+        created_at: now,
+      })
+    );
+
+    for (const item of finalNewItems) {
+      qStore.add({
+        dataset_id: dsId,
+        question_text: item.question_text,
+        normalized_question: item.normalized_question || normalizeText(item.question_text),
+        answer_text: item.answer_text,
+        original_label: item.original_label || '',
+        options: item.options || {},
+        explanation: item.explanation || '',
+        sheet_name: item.sheet_name || '',
+        created_at: now,
+      });
+    }
   }
 
   await txDone(tx);
-  return { dataset_id: dsId, imported_count: questions.length };
+  return {
+    dataset_id: dsId,
+    imported_count: finalNewItems.length,
+    merged_in_file: mergedInFile,
+    merged_with_existing: mergedWithExisting,
+    total_merged: mergedInFile + mergedWithExisting,
+  };
+}
+
+/**
+ * Quét toàn bộ kho dữ liệu hiện có trên máy và gộp sạch mọi câu trùng cả câu hỏi lẫn đáp án.
+ */
+export async function deduplicateAllStoredQuestions() {
+  const db = await openDB();
+  const tx = db.transaction(['datasets', 'questions'], 'readwrite');
+  const dsStore = tx.objectStore('datasets');
+  const qStore = tx.objectStore('questions');
+
+  const allDatasets = await reqToPromise(dsStore.getAll());
+  const allQuestions = await reqToPromise(qStore.getAll());
+
+  const keptMap = new Map();
+  let removedCount = 0;
+
+  for (const q of allQuestions) {
+    const key = buildDedupKey(q.question_text, q.answer_text, q.normalized_question);
+    if (keptMap.has(key)) {
+      const primary = keptMap.get(key);
+      if (mergeQuestionMetadata(primary, q)) {
+        qStore.put(primary);
+      }
+      qStore.delete(q.id);
+      removedCount++;
+    } else {
+      keptMap.set(key, q);
+    }
+  }
+
+  // Cập nhật lại số câu còn lại của từng bộ dữ liệu (xóa bộ dữ liệu rỗng nếu tất cả câu đã bị gộp)
+  const countByDs = new Map();
+  for (const q of keptMap.values()) {
+    countByDs.set(q.dataset_id, (countByDs.get(q.dataset_id) || 0) + 1);
+  }
+
+  let removedEmptyDatasets = 0;
+  for (const ds of allDatasets) {
+    const cnt = countByDs.get(ds.id) || 0;
+    if (cnt === 0) {
+      dsStore.delete(ds.id);
+      removedEmptyDatasets++;
+    } else if (ds.question_count !== cnt) {
+      ds.question_count = cnt;
+      dsStore.put(ds);
+    }
+  }
+
+  await txDone(tx);
+  return {
+    removed_duplicates: removedCount,
+    remaining_questions: keptMap.size,
+    removed_empty_datasets: removedEmptyDatasets,
+  };
 }
 
 export async function listDatasets() {

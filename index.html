@@ -147,8 +147,8 @@
           </div>
 
           <label class="dropzone" for="datasetFileInput">
-            <strong>📂 Chọn file Excel (.xlsx, .xls), CSV (.csv) hoặc JSON</strong>
-            <span>Dữ liệu được lưu bền vững ngay trong bộ nhớ máy (IndexedDB), dùng độc lập không cần máy tính</span>
+            <strong>📂 Chọn file Excel (.xlsx, .xls — đọc hết mọi sheet), CSV hoặc JSON</strong>
+            <span>Tự động đọc toàn bộ các sheet trong file Excel và lưu bền vững ngay trên iPhone</span>
           </label>
           <input id="datasetFileInput" type="file" accept=".xlsx,.xls,.xlsm,.csv,.tsv,.json" class="hidden" />
 
@@ -156,6 +156,10 @@
             <div class="field">
               <label for="importDatasetName">Tên bộ dữ liệu</label>
               <input id="importDatasetName" class="input" type="text" placeholder="Ví dụ: Ôn thi Mạng Máy Tính" />
+            </div>
+            <div id="importSheetRow" class="field hidden">
+              <label for="importSheetSelect">Sheet cần nạp (mặc định đọc hết tất cả)</label>
+              <select id="importSheetSelect" class="select"></select>
             </div>
             <div class="grid-2">
               <div class="field">
@@ -175,7 +179,10 @@
         <div class="panel">
           <div class="panel-title">
             <span>Bộ dữ liệu đang lưu trên thiết bị</span>
-            <span id="totalStoredLabel" class="muted">0 câu</span>
+            <div class="row">
+              <span id="totalStoredLabel" class="muted">0 câu</span>
+              <button id="btnDedupeAll" class="btn btn-secondary btn-sm" type="button" title="Lọc và gộp các câu trùng nhau cả câu hỏi lẫn đáp án">🧹 Gộp câu trùng</button>
+            </div>
           </div>
           <div id="datasetList" class="list-stack">
             <div class="muted">Chưa có bộ dữ liệu nào.</div>
