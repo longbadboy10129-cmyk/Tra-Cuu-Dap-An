@@ -62,8 +62,15 @@ button, input, select, textarea {
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
+  object-position: center top;
   background: #05070d;
+}
+
+@media (orientation: landscape) {
+  .camera-video {
+    object-position: center center;
+  }
 }
 
 .camera-placeholder {
@@ -128,11 +135,11 @@ button, input, select, textarea {
 
 .roi-frame {
   position: relative;
-  width: 92%;
-  max-width: 560px;
+  width: 98%;
+  max-width: 620px;
   height: 31dvh;
   min-height: 155px;
-  border-radius: 20px;
+  border-radius: 18px;
   border: 2px solid rgba(56, 189, 248, 0.85);
   box-shadow: 0 0 0 2000px rgba(3, 7, 18, 0.42);
   transition: height 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;

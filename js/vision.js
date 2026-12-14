@@ -58,6 +58,7 @@ function normalizeOptionsDict(rawOpts) {
 
 const MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
 const modelCacheByKey = new Map();
+const unsupportedThinkingModels = new Set();
 
 /**
  * Truy vấn danh sách model Gemini thực tế hỗ trợ generateContent từ API Key của người dùng.
@@ -115,9 +116,9 @@ export async function listAvailableGeminiModels(apiKey, forceRefresh = false) {
 
 function shouldDisableThinking(modelName) {
   const n = String(modelName || '').toLowerCase();
-  // Gemini 2.5 / 3 / flash-latest mặc định bật Thinking Mode gây trễ 3-8s cho tác vụ OCR đơn giản
-  if (n.includes('1.5') || n.includes('2.0')) return false;
-  return n.includes('2.5') || n.includes('flash-latest') || n.includes('flash-lite-latest') || n.includes('gemini-3');
+  if (unsupportedThinkingModels.has(n)) return false;
+  // Chỉ áp dụng thinkingBudget: 0 cho dòng 2.5-flash; nếu model trả 400 sẽ tự tắt & ghi nhớ
+  return n.includes('2.5-flash') || n.includes('flash-latest') || n.includes('flash-lite-latest');
 }
 
 async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, options = {}) {
@@ -175,8 +176,9 @@ async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, options = {
 
   if (!resp.ok) {
     const errText = await resp.text();
-    // Nếu model không hỗ trợ thinkingConfig (trả 400), thử lại ngay 1 lần không kèm thinkingConfig
-    if (resp.status === 400 && disableThinking && /thinking/i.test(errText)) {
+    // Nếu model trả 400 khi gửi thinkingConfig (bất kể thông báo lỗi), ghi nhớ model đó và thử lại ngay không kèm thinkingConfig
+    if (resp.status === 400 && disableThinking) {
+      unsupportedThinkingModels.add(cleanModel.toLowerCase());
       return callGeminiOnce(base64Jpeg, apiKey, cleanModel, prompt, {
         ...options,
         disableThinking: false,

@@ -188,19 +188,31 @@ async function startCamera(options = {}) {
 
     let stream;
     try {
+      // Ưu tiên cảm biến 4:3 nét cao để không bị crop mất chiều ngang màn PC khi cầm iPhone dọc
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
           facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: 1920 },
+          height: { ideal: 1440 },
         },
       });
     } catch {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: 'environment' },
-      });
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: 'environment' },
+        });
+      }
     }
 
     state.stream = stream;
@@ -238,8 +250,18 @@ async function startCamera(options = {}) {
     videoEl.classList.remove('hidden');
     roiOverlayEl.classList.remove('hidden');
     placeholderEl.classList.add('hidden');
+
+    // Tự động mở khóa mức zoom góc siêu rộng (0.5x / 0.7x) nếu ống kính iPhone hỗ trợ
+    if (state.track && typeof state.track.getCapabilities === 'function') {
+      const caps = state.track.getCapabilities();
+      if (caps && caps.zoom && caps.zoom.min < 0.95) {
+        const minZ = Math.max(0.5, Math.round(caps.zoom.min * 10) / 10);
+        state.zoomSteps = [minZ, 1.0, 1.5, 2.0];
+        state.zoomIndex = 1; // Bắt đầu ở 1.0x, bấm 1 chạm chuyển nhanh sang góc rộng 0.5x
+      }
+    }
     applyZoom();
-    if (!silent) showToast('Đã bật Camera sau — sẵn sàng quét màn hình PC');
+    if (!silent) showToast('Đã bật Camera góc rộng — có thể đưa gần màn hình PC hơn');
     return true;
   } catch (err) {
     console.error(err);
@@ -331,11 +353,17 @@ function captureRoiCanvas() {
   const vRect = videoEl.getBoundingClientRect();
   const rRect = roiFrameEl.getBoundingClientRect();
 
-  const scale = Math.max(vRect.width / vw, vRect.height / vh);
+  const vidStyle = getComputedStyle(videoEl);
+  const isContain = vidStyle.objectFit === 'contain';
+  const scale = isContain
+    ? Math.min(vRect.width / vw, vRect.height / vh)
+    : Math.max(vRect.width / vw, vRect.height / vh);
   const dispW = vw * scale;
   const dispH = vh * scale;
   const offsetX = (vRect.width - dispW) / 2;
-  const offsetY = (vRect.height - dispH) / 2;
+  const posParts = String(vidStyle.objectPosition || '').trim().split(/\s+/);
+  const isTopAligned = posParts[1] === '0%' || posParts[1] === '0px' || posParts[1] === 'top';
+  const offsetY = isContain && isTopAligned ? 0 : (vRect.height - dispH) / 2;
 
   const zoomFactor = videoEl.style.transform ? state.zoomSteps[state.zoomIndex] : 1.0;
 
@@ -353,14 +381,19 @@ function captureRoiCanvas() {
     sy = cy - sh / 2;
   }
 
-  const padX = sw * 0.04;
-  const padY = sh * 0.04;
-  sx = Math.max(0, sx - padX);
-  sy = Math.max(0, sy - padY);
-  sw = Math.min(vw - sx, sw + padX * 2);
-  sh = Math.min(vh - sy, sh + padY * 2);
+  // Kẹp tọa độ cắt gọn trong khung ảnh thật (không lấy dải đen rìa của object-fit: contain)
+  const padX = sw * 0.03;
+  const padY = sh * 0.03;
+  const x1 = Math.max(0, Math.min(vw - 2, sx - padX));
+  const y1 = Math.max(0, Math.min(vh - 2, sy - padY));
+  const x2 = Math.max(x1 + 2, Math.min(vw, sx + sw + padX));
+  const y2 = Math.max(y1 + 2, Math.min(vh, sy + sh + padY));
+  sx = x1;
+  sy = y1;
+  sw = x2 - x1;
+  sh = y2 - y1;
 
-  const outW = Math.min(1100, Math.max(320, Math.round(sw)));
+  const outW = Math.min(1280, Math.max(360, Math.round(sw)));
   const outH = Math.max(200, Math.round(outW * (sh / sw)));
 
   captureCanvas.width = outW;
@@ -476,8 +509,8 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
 
     const cleaned = await removePcScreenMoireClient(blobOrCanvas, {
       strength: state.settings.demoireStrength,
-      maxSide: options.multi ? 1200 : 896,
-      quality: options.multi ? 0.85 : 0.78,
+      maxSide: options.multi ? 1280 : 1152,
+      quality: options.multi ? 0.85 : 0.82,
     });
 
     // Cập nhật thumbnail sang ảnh đã xóa sọc sắc nét
@@ -1074,11 +1107,20 @@ function renderHudResult(data) {
 
 function renderHudError(msg, seqNum = null) {
   const hudCard = document.getElementById('hudCard');
-  hudCard.classList.remove('matched');
+  hudCard.classList.remove('matched', 'has-multi');
   hudCard.classList.add('not-matched');
+  const mainRow = document.getElementById('hudMainRow');
+  const multiList = document.getElementById('hudMultiList');
+  if (mainRow) mainRow.classList.remove('hidden');
+  if (multiList) multiList.classList.add('hidden');
   const tag = seqNum ? `#${seqNum} · ` : '';
   document.getElementById('hudBadges').innerHTML = `<span class="badge badge-danger">⚠ ${tag}Lỗi quét</span>`;
   document.getElementById('hudAnswerShort').textContent = msg;
+  document.getElementById('hudDetailContent').innerHTML = `
+    <div class="detail-box" style="border-color: rgba(239,68,68,0.45);">
+      <div class="detail-title" style="color:#fca5a5;">Chi tiết lỗi</div>
+      <div style="font-size:12.5px; word-break:break-word;">${escapeHtml(msg)}</div>
+    </div>`;
 }
 
 function setHudExpanded(expanded) {

@@ -249,13 +249,13 @@ export async function removePcScreenMoireClient(blobOrCanvas, options = {}) {
     Cr[i] = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
   }
 
-  // Tham số theo mức độ xóa sọc
+  // Tham số theo mức độ xóa sọc (giữ sắc nét cạnh chữ khi chụp xa)
   const cfg =
     strength === 'light'
-      ? { chromaR: 3, scanFactor: 0.55, sigmaRange: 20, sharpAmt: 0.35, biRadius: 1 }
+      ? { chromaR: 3, scanFactor: 0.55, sigmaRange: 16, sharpAmt: 0.5, biRadius: 1 }
       : strength === 'strong'
-      ? { chromaR: 6, scanFactor: 0.92, sigmaRange: 34, sharpAmt: 0.55, biRadius: 2 }
-      : { chromaR: 4, scanFactor: 0.78, sigmaRange: 26, sharpAmt: 0.45, biRadius: 1 };
+      ? { chromaR: 6, scanFactor: 0.9, sigmaRange: 26, sharpAmt: 0.72, biRadius: 2 }
+      : { chromaR: 4, scanFactor: 0.78, sigmaRange: 20, sharpAmt: 0.6, biRadius: 1 };
 
   // 2. Xóa sọc cầu vồng RGB bằng làm mịn kênh sắc độ Cb, Cr
   const cbClean =
