@@ -37,16 +37,16 @@
 
     <!-- Khung ngắm ROI nổi trên camera -->
     <div id="roiOverlay" class="roi-overlay hidden">
+      <div class="roi-hint">
+        <span id="roiHintText">Đưa câu hỏi & đáp án vào khung</span>
+        <button id="btnRoiSize" class="roi-size-btn" type="button">Khung: Vừa</button>
+      </div>
       <div id="roiFrame" class="roi-frame">
         <span class="roi-corner tl"></span>
         <span class="roi-corner tr"></span>
         <span class="roi-corner bl"></span>
         <span class="roi-corner br"></span>
         <div class="scan-beam"></div>
-      </div>
-      <div class="roi-hint">
-        <span id="roiHintText">Đưa câu hỏi & đáp án vào khung</span>
-        <button id="btnRoiSize" class="roi-size-btn" type="button">Khung: Vừa</button>
       </div>
     </div>
 
@@ -327,8 +327,12 @@
           </div>
 
           <div class="field">
-            <label for="cfgModel">Model Vision</label>
-            <input id="cfgModel" class="input" type="text" placeholder="gemini-2.5-flash" />
+            <label for="cfgModel">Model Vision (tự động dò model mới nếu 404)</label>
+            <div class="row">
+              <input id="cfgModel" class="input" type="text" placeholder="Tự động chọn model Gemini Flash" />
+              <button id="btnDetectModels" class="btn btn-secondary btn-sm" type="button" style="white-space:nowrap;">🔍 Dò model</button>
+            </div>
+            <div id="detectedModelsBox" class="row-wrap hidden" style="margin-top:4px;"></div>
           </div>
 
           <div id="cfgBaseUrlRow" class="field hidden">

@@ -122,15 +122,16 @@ button, input, select, textarea {
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  padding-top: calc(70px + var(--safe-top));
+  padding-top: calc(56px + var(--safe-top));
+  gap: 6px;
 }
 
 .roi-frame {
   position: relative;
-  width: 90%;
+  width: 92%;
   max-width: 560px;
-  height: 36dvh;
-  min-height: 170px;
+  height: 31dvh;
+  min-height: 155px;
   border-radius: 20px;
   border: 2px solid rgba(56, 189, 248, 0.85);
   box-shadow: 0 0 0 2000px rgba(3, 7, 18, 0.42);
@@ -139,13 +140,13 @@ button, input, select, textarea {
 }
 
 .roi-frame.size-compact {
-  height: 24dvh;
-  min-height: 120px;
+  height: 20dvh;
+  min-height: 110px;
 }
 
 .roi-frame.size-wide {
-  height: 46dvh;
-  min-height: 230px;
+  height: 41dvh;
+  min-height: 215px;
 }
 
 .roi-frame.state-scanning {
@@ -196,19 +197,20 @@ button, input, select, textarea {
 }
 
 .roi-hint {
-  margin-top: 8px;
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.88);
-  background: rgba(0, 0, 0, 0.55);
+  margin-top: 0;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(0, 0, 0, 0.62);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  padding: 4px 12px;
+  padding: 4px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  z-index: 5;
 }
 
 .roi-size-btn {
@@ -228,34 +230,34 @@ button, input, select, textarea {
   left: 0;
   right: 0;
   z-index: 10;
-  padding: calc(10px + var(--safe-top)) 12px 10px;
+  padding: calc(8px + var(--safe-top)) 10px 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0) 100%);
 }
 
 .pill-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 
 .glass-pill {
   border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(15, 23, 42, 0.68);
+  background: rgba(15, 23, 42, 0.72);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   color: #fff;
   border-radius: 999px;
-  padding: 7px 11px;
-  font-size: 12px;
+  padding: 6px 9px;
+  font-size: 11.5px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   cursor: pointer;
   white-space: nowrap;
 }

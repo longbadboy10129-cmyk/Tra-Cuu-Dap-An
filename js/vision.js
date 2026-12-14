@@ -1,13 +1,13 @@
 /**
  * Gọi trực tiếp AI Vision (Google Gemini / OpenAI / Custom OpenAI-compatible) từ trình duyệt iPhone.
- * API Key được lưu cục bộ trên máy của người dùng, không gửi qua máy chủ trung gian.
+ * Tự động phát hiện model Gemini khả dụng khi model mặc định trả về 404 (không còn tồn tại/đổi tên).
  */
 
 const SINGLE_QUESTION_PROMPT = `Bạn là hệ thống OCR chính xác cao chuyên đọc câu hỏi trắc nghiệm chụp từ màn hình máy tính.
-Hãy đọc ảnh đã cung cấp và trích xuất ĐÚNG NGUYÊN VĂN câu hỏi chính nổi bật nhất và các phương án lựa chọn (A, B, C, D...) nếu có hiển thị.
+Hãy đọc ảnh đã cung cấp và trích xuất ĐÚNG NGUYÊN VĂN câu hỏi chính nổi bật nhất (ưu tiên câu hỏi đầy đủ đầu tiên nằm ở nửa trên/giữa khung hình nếu ảnh dính nhiều câu) và các phương án lựa chọn (A, B, C, D...) thuộc câu đó nếu có hiển thị.
 Quy tắc bắt buộc:
 - Giữ nguyên tiếng Việt có dấu chính xác, KHÔNG tự suy đoán hay tự trả lời câu hỏi.
-- Bỏ qua thanh địa chỉ trình duyệt, nút bấm giao diện (Tiếp theo, Nộp bài, đồng hồ), bóng lóa hoặc chữ rìa không liên quan.
+- Bỏ qua thanh địa chỉ trình duyệt, nút bấm giao diện, bóng lóa hoặc chữ rìa không liên quan.
 - Trả về DUY NHẤT một JSON hợp lệ theo đúng cấu trúc:
 {
   "question": "Nội dung câu hỏi đọc được từ màn hình",
@@ -67,9 +67,54 @@ function normalizeOptionsDict(rawOpts) {
   return cleaned;
 }
 
-async function callGeminiVision(base64Jpeg, apiKey, model, prompt) {
-  const modelName = (model || 'gemini-2.5-flash').trim();
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+/**
+ * Truy vấn danh sách model Gemini thực tế hỗ trợ generateContent từ API Key của người dùng.
+ * Sắp xếp ưu tiên các model Flash nhanh & mới nhất cho OCR ảnh.
+ */
+export async function listAvailableGeminiModels(apiKey) {
+  const key = String(apiKey || '').trim();
+  if (!key) throw new Error('Chưa nhập Gemini API Key.');
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}&pageSize=100`;
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`Không lấy được danh sách model Gemini (${resp.status}): ${errText.slice(0, 180)}`);
+  }
+
+  const data = await resp.json();
+  const models = (data.models || [])
+    .filter((m) => {
+      const methods = m.supportedGenerationMethods || [];
+      if (!methods.includes('generateContent')) return false;
+      const name = String(m.name || '').toLowerCase();
+      if (!name.includes('gemini')) return false;
+      if (/(embedding|imagen|veo|tts|audio|live|aqa|robotics|computer-use)/.test(name)) return false;
+      return true;
+    })
+    .map((m) => String(m.name).replace(/^models\//, ''));
+
+  const scoreModel = (name) => {
+    const n = name.toLowerCase();
+    let sc = 0;
+    if (n.includes('flash')) sc += 500;
+    if (n.includes('flash-lite') || n.includes('lite')) sc -= 15;
+    if (n.includes('pro')) sc += 200;
+    if (n.includes('latest')) sc += 60;
+    if (n.includes('preview') || n.includes('exp')) sc -= 20;
+    if (n.includes('thinking') || n.includes('image-generation')) sc -= 150;
+    // Ưu tiên phiên bản số lớn hơn (ví dụ 3.0 > 2.5 > 2.0 > 1.5)
+    const ver = n.match(/gemini-(\d+(?:\.\d+)?)/);
+    if (ver) sc += parseFloat(ver[1]) * 100;
+    return sc;
+  };
+
+  return models.sort((a, b) => scoreModel(b) - scoreModel(a));
+}
+
+async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt) {
+  const cleanModel = String(modelName || '').replace(/^models\//, '').trim();
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const resp = await fetch(url, {
     method: 'POST',
@@ -97,7 +142,10 @@ async function callGeminiVision(base64Jpeg, apiKey, model, prompt) {
 
   if (!resp.ok) {
     const errText = await resp.text();
-    throw new Error(`Lỗi Gemini API (${resp.status}): ${errText.slice(0, 220)}`);
+    const err = new Error(`Lỗi Gemini API (${resp.status}): ${errText.slice(0, 220)}`);
+    err.status = resp.status;
+    err.rawBody = errText;
+    throw err;
   }
 
   const data = await resp.json();
@@ -105,6 +153,39 @@ async function callGeminiVision(base64Jpeg, apiKey, model, prompt) {
   const text = parts.map((p) => p.text || '').join('');
   if (!text) throw new Error('Gemini API không trả về nội dung nhận diện.');
   return extractJsonObject(text);
+}
+
+async function callGeminiVisionWithAutoFallback(base64Jpeg, apiKey, requestedModel, prompt) {
+  const initialModel = String(requestedModel || 'gemini-2.5-flash').replace(/^models\//, '').trim();
+  try {
+    const raw = await callGeminiOnce(base64Jpeg, apiKey, initialModel, prompt);
+    return { raw, resolvedModel: initialModel, switched: false };
+  } catch (err) {
+    // Nếu lỗi 404 (model không tồn tại/đã ngừng hỗ trợ) hoặc 400 không hỗ trợ model -> tự dò model khả dụng!
+    const isModelMissing =
+      err.status === 404 ||
+      /not found|no longer available|deprecated|not supported/i.test(err.message || '');
+    if (!isModelMissing) throw err;
+
+    const available = await listAvailableGeminiModels(apiKey);
+    const candidates = available.filter((m) => m !== initialModel).slice(0, 4);
+    if (!candidates.length) {
+      throw new Error(
+        `Model "${initialModel}" không còn khả dụng và không tìm thấy model Gemini nào khác cho API Key này.`
+      );
+    }
+
+    let lastErr = err;
+    for (const candidate of candidates) {
+      try {
+        const raw = await callGeminiOnce(base64Jpeg, apiKey, candidate, prompt);
+        return { raw, resolvedModel: candidate, switched: true };
+      } catch (e2) {
+        lastErr = e2;
+      }
+    }
+    throw lastErr;
+  }
 }
 
 async function callOpenAIVision(base64Jpeg, apiKey, model, prompt, baseUrl) {
@@ -161,14 +242,19 @@ export async function extractFromImageVision(base64Jpeg, config = {}, multi = fa
   const prompt = multi ? MULTI_QUESTION_PROMPT : SINGLE_QUESTION_PROMPT;
   let raw;
   let engine;
+  let resolvedModel = config.model || '';
+  let modelSwitched = false;
 
   if (provider === 'gemini') {
-    const model = config.model || 'gemini-2.5-flash';
-    raw = await callGeminiVision(base64Jpeg, apiKey, model, prompt);
-    engine = `Gemini Vision (${model})`;
+    const res = await callGeminiVisionWithAutoFallback(base64Jpeg, apiKey, config.model, prompt);
+    raw = res.raw;
+    resolvedModel = res.resolvedModel;
+    modelSwitched = res.switched;
+    engine = `Gemini Vision (${resolvedModel})`;
   } else {
     const model = config.model || 'gpt-4o-mini';
     raw = await callOpenAIVision(base64Jpeg, apiKey, model, prompt, config.baseUrl);
+    resolvedModel = model;
     engine = `OpenAI Vision (${model})`;
   }
 
@@ -180,12 +266,14 @@ export async function extractFromImageVision(base64Jpeg, config = {}, multi = fa
         question: String(it.question).trim(),
         options: normalizeOptionsDict(it.options),
       }));
-    return { engine, items };
+    return { engine, items, resolvedModel, modelSwitched };
   }
 
   return {
     engine,
     question: String(raw.question || '').trim(),
     options: normalizeOptionsDict(raw.options),
+    resolvedModel,
+    modelSwitched,
   };
 }

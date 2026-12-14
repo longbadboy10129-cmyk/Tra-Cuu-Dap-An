@@ -23,7 +23,7 @@ import {
   searchQuestions,
   setDatasetActive,
 } from './storage.js';
-import { extractFromImageVision } from './vision.js';
+import { extractFromImageVision, listAvailableGeminiModels } from './vision.js';
 
 const STORAGE_KEY = 'pc_answer_scanner_ios_settings_v1';
 
@@ -269,6 +269,12 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
     });
 
     const visionRes = await extractFromImageVision(cleaned.cleanedBase64, state.settings, Boolean(options.multi));
+    if (visionRes.modelSwitched && visionRes.resolvedModel) {
+      state.settings.model = visionRes.resolvedModel;
+      saveSettings();
+      syncSettingsForm();
+      showToast(`Đã tự chuyển sang model khả dụng: ${visionRes.resolvedModel}`, 3200);
+    }
     const dbQuestions = await getActiveQuestions();
     const minScore = Number(state.settings.minScore || 90);
 
@@ -610,10 +616,10 @@ function toggleHudExpand() {
 // ==================== LỌC SỌC PC PILL ====================
 const DEMOIRE_CYCLE = ['standard', 'strong', 'light', 'off'];
 const DEMOIRE_LABELS = {
-  standard: 'Khử sọc: Chuẩn',
-  strong: 'Khử sọc: Mạnh',
-  light: 'Khử sọc: Nhẹ',
-  off: 'Khử sọc: Tắt',
+  standard: 'Sọc: Chuẩn',
+  strong: 'Sọc: Mạnh',
+  light: 'Sọc: Nhẹ',
+  off: 'Sọc: Tắt',
 };
 
 function renderDemoirePill() {
@@ -1178,6 +1184,42 @@ function bindEvents() {
   document.getElementById('btnToggleKeyVis').addEventListener('click', () => {
     const inp = document.getElementById('cfgApiKey');
     inp.type = inp.type === 'password' ? 'text' : 'password';
+  });
+  document.getElementById('btnDetectModels').addEventListener('click', async () => {
+    const key = document.getElementById('cfgApiKey').value.trim();
+    const box = document.getElementById('detectedModelsBox');
+    const btn = document.getElementById('btnDetectModels');
+    if (!key) {
+      showToast('Hãy dán Gemini API Key trước khi dò model');
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Đang dò...';
+    try {
+      const models = await listAvailableGeminiModels(key);
+      if (!models.length) {
+        showToast('Không tìm thấy model Gemini khả dụng');
+        return;
+      }
+      document.getElementById('cfgModel').value = models[0];
+      box.classList.remove('hidden');
+      box.innerHTML = models
+        .slice(0, 6)
+        .map((m) => `<button type="button" class="btn btn-secondary btn-sm" data-pick-model="${escapeHtml(m)}">${escapeHtml(m)}</button>`)
+        .join('');
+      box.querySelectorAll('[data-pick-model]').forEach((b) => {
+        b.addEventListener('click', () => {
+          document.getElementById('cfgModel').value = b.dataset.pickModel;
+          showToast(`Đã chọn model: ${b.dataset.pickModel}`);
+        });
+      });
+      showToast(`Tìm thấy ${models.length} model · Đã chọn: ${models[0]}`, 3200);
+    } catch (err) {
+      showToast(err.message, 3500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔍 Dò model';
+    }
   });
   document.getElementById('btnSaveSettings').addEventListener('click', () => {
     state.settings.provider = document.getElementById('cfgProvider').value;
