@@ -106,10 +106,24 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-// ==================== PWA SERVICE WORKER ====================
+// ==================== PWA SERVICE WORKER (TỰ ĐỘNG CẬP NHẬT BẢN MỚI) ====================
+const APP_VERSION = 'v10';
 if ('serviceWorker' in navigator) {
+  let reloadingForSw = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloadingForSw) return;
+    const key = `sw_reloaded_${APP_VERSION}`;
+    if (!sessionStorage.getItem(key)) {
+      reloadingForSw = true;
+      sessionStorage.setItem(key, '1');
+      window.location.reload();
+    }
+  });
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker
+      .register('./sw.js', { updateViaCache: 'none' })
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
   });
 }
 
@@ -509,8 +523,8 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
 
     const cleaned = await removePcScreenMoireClient(blobOrCanvas, {
       strength: state.settings.demoireStrength,
-      maxSide: options.multi ? 1280 : 1152,
-      quality: options.multi ? 0.85 : 0.82,
+      maxSide: options.multi ? 1200 : 960,
+      quality: options.multi ? 0.84 : 0.8,
     });
 
     // Cập nhật thumbnail sang ảnh đã xóa sọc sắc nét
@@ -1962,9 +1976,31 @@ function bindEvents() {
     closeModal('modalSettings');
     showToast('Đã lưu cài đặt vào máy');
   });
+  const btnForceUpdate = document.getElementById('btnForceUpdateApp');
+  if (btnForceUpdate) {
+    btnForceUpdate.addEventListener('click', async () => {
+      btnForceUpdate.disabled = true;
+      btnForceUpdate.textContent = 'Đang xóa cache & tải bản mới...';
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.unregister()));
+        }
+        const url = new URL(window.location.href);
+        url.searchParams.set('r', String(Date.now()));
+        window.location.replace(url.toString());
+      } catch (err) {
+        showToast('Không xóa được cache tự động — hãy tải lại trang', 3000);
+        btnForceUpdate.disabled = false;
+        btnForceUpdate.textContent = '🔄 Cập nhật bản mới nhất (Xóa cache ứng dụng)';
+      }
+    });
+  }
 }
-
-// ==================== KHỞI CHẠY ====================
 bindEvents();
 renderDemoirePill();
 syncSettingsForm();

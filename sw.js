@@ -1,15 +1,15 @@
-const CACHE_NAME = 'pc-answer-scanner-ios-v9';
+const CACHE_NAME = 'pc-answer-scanner-ios-v10';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css',
+  './styles.css?v=10',
   './manifest.webmanifest',
   './icons/icon-192.svg',
   './icons/icon-512.svg',
   './vendor/xlsx.full.min.js',
   './vendor/pdf.min.js',
   './vendor/pdf.worker.min.js',
-  './js/app.js',
+  './js/app.js?v=10',
   './js/storage.js',
   './js/demoire.js',
   './js/matcher.js',
@@ -39,8 +39,24 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
+  const isVendor = url.pathname.includes('/vendor/');
+  if (isVendor) {
+    event.respondWith(
+      caches.match(event.request).then(
+        (cached) =>
+          cached ||
+          fetch(event.request).then((resp) => {
+            const clone = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+            return resp;
+          })
+      )
+    );
+    return;
+  }
+
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-store' })
       .then((resp) => {
         const clone = resp.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});

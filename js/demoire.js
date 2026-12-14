@@ -249,23 +249,17 @@ export async function removePcScreenMoireClient(blobOrCanvas, options = {}) {
     Cr[i] = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
   }
 
-  // Tham số theo mức độ xóa sọc (giữ sắc nét cạnh chữ khi chụp xa)
+  // Tham số theo mức độ xóa sọc (dùng LUT 3x3 cho cả 3 mức để chạy < 100ms trên iPhone và giữ sắc cạnh chữ)
   const cfg =
     strength === 'light'
       ? { chromaR: 3, scanFactor: 0.55, sigmaRange: 16, sharpAmt: 0.5, biRadius: 1 }
       : strength === 'strong'
-      ? { chromaR: 6, scanFactor: 0.9, sigmaRange: 26, sharpAmt: 0.72, biRadius: 2 }
+      ? { chromaR: 5, scanFactor: 0.92, sigmaRange: 24, sharpAmt: 0.72, biRadius: 1 }
       : { chromaR: 4, scanFactor: 0.78, sigmaRange: 20, sharpAmt: 0.6, biRadius: 1 };
 
-  // 2. Xóa sọc cầu vồng RGB bằng làm mịn kênh sắc độ Cb, Cr
-  const cbClean =
-    strength === 'strong'
-      ? separableBoxBlurFloat(separableBoxBlurFloat(Cb, w, h, cfg.chromaR), w, h, cfg.chromaR - 1)
-      : separableBoxBlurFloat(Cb, w, h, cfg.chromaR);
-  const crClean =
-    strength === 'strong'
-      ? separableBoxBlurFloat(separableBoxBlurFloat(Cr, w, h, cfg.chromaR), w, h, cfg.chromaR - 1)
-      : separableBoxBlurFloat(Cr, w, h, cfg.chromaR);
+  // 2. Xóa sọc cầu vồng RGB bằng làm mịn kênh sắc độ Cb, Cr (1 lượt siêu tốc)
+  const cbClean = separableBoxBlurFloat(Cb, w, h, cfg.chromaR);
+  const crClean = separableBoxBlurFloat(Cr, w, h, cfg.chromaR);
 
   // 3. Khử sọc ngang tuần hoàn (scanline) + lọc Bilateral LUT bảo toàn cạnh chữ trên kênh sáng Y
   const rippleAvg = suppressPeriodicScanlines(Y, w, h, cfg.scanFactor);

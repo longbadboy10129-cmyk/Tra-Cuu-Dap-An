@@ -10,7 +10,7 @@
   <title>Quét Đáp Án Màn Hình PC · iOS PWA</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icons/icon-192.svg" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=10" />
   <script src="./vendor/xlsx.full.min.js" defer></script>
   <script src="./vendor/pdf.min.js" defer></script>
 </head>
@@ -95,7 +95,7 @@
         <div id="hudSummary" class="hud-summary">
           <div class="hud-meta-row">
             <div id="hudBadges" class="hud-badges">
-              <span class="badge badge-neutral">Độc lập iOS · Ngưỡng ≥ 90%</span>
+              <span class="badge badge-neutral">Độc lập iOS · v10 · Ngưỡng ≥ 90%</span>
             </div>
             <button id="hudExpandLabel" class="hud-expand-label" type="button">Chi tiết ↑</button>
           </div>
@@ -306,7 +306,7 @@
   <div id="modalSettings" class="modal-backdrop hidden">
     <div class="modal-sheet">
       <div class="modal-header">
-        <h3>⚙️ Cài Đặt AI Vision & Quét PC</h3>
+        <h3>⚙️ Cài Đặt AI Vision & Quét PC · v10</h3>
         <button class="icon-close" data-close="modalSettings" type="button">✕</button>
       </div>
       <div class="modal-body">
@@ -391,6 +391,7 @@
           </div>
 
           <button id="btnSaveSettings" class="btn btn-primary" type="button">💾 Lưu cài đặt</button>
+          <button id="btnForceUpdateApp" class="btn btn-secondary" type="button">🔄 Cập nhật bản mới nhất (Xóa cache ứng dụng)</button>
         </div>
 
         <div class="panel">
@@ -403,6 +404,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=10"></script>
 </body>
 </html>
