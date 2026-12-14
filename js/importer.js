@@ -1,33 +1,49 @@
 /**
  * Đọc file Excel (.xlsx, .xls - hỗ trợ đọc TẤT CẢ các sheet), CSV (.csv, .tsv), JSON trực tiếp trên iPhone bằng SheetJS.
- * Tự động nhận diện cột Câu hỏi, A/B/C/D, Đáp án đúng cho từng sheet và tạo file Excel mẫu.
+ * - Quét 15 dòng đầu của từng sheet để tìm ĐÚNG hàng tiêu đề cột (bỏ qua tiêu đề chung phía trên).
+ * - Chống nhận nhầm cột STT (1, 2, 34, 35...) làm cột Câu hỏi.
+ * - Hỗ trợ cả 3 kiểu file Excel phổ biến:
+ *   (1) 2 cột: Câu hỏi | Đáp án đúng
+ *   (2) Nhiều cột ngang: STT | Câu hỏi | A | B | C | D | Đáp án đúng | Giải thích
+ *   (3) Xếp dọc (kiểu ngân hàng EVN/Moodle): mỗi phương án 1 dòng + cột đánh dấu Đúng/Sai (x, 1, Đúng, True)
  */
 
 import { cleanOptionPrefix, normalizeText, stripAccents } from './matcher.js';
 
+const STT_HEADER_KEYS = new Set(['stt', 'tt', 'no', 'so tt', 'so thu tu', 'ma', 'ma cau', 'ma cau hoi', 'id']);
+
 const QUESTION_HEADER_KEYS = new Set([
-  'cau hoi', 'cauhoi', 'question', 'noi dung', 'noidung', 'de bai', 'debai', 'cau', 'q', 'prompt', 'content',
+  'cau hoi', 'cauhoi', 'question', 'noi dung', 'noidung', 'noi dung cau hoi', 'de bai', 'debai', 'cau', 'q', 'prompt', 'content', 'ten cau hoi',
 ]);
 
 const ANSWER_HEADER_KEYS = new Set([
-  'dap an', 'dapan', 'dap an dung', 'dapandung', 'answer', 'correct', 'correct answer', 'key', 'ket qua', 'ketqua', 'tra loi', 'traloi', 'ans',
+  'dap an', 'dapan', 'dap an dung', 'dapandung', 'answer', 'correct', 'correct answer', 'key', 'ket qua', 'ketqua', 'tra loi', 'traloi', 'ans', 'phuong an dung', 'cau tra loi dung',
+]);
+
+const CHOICE_TEXT_HEADER_KEYS = new Set([
+  'phuong an', 'phuong an tra loi', 'lua chon', 'cau tra loi', 'noi dung dap an', 'noi dung tra loi', 'option', 'choice',
+]);
+
+const IS_CORRECT_FLAG_KEYS = new Set([
+  'dung sai', 'dung', 'la dap an dung', 'is correct', 'correct flag', 'chon', 'tich', 'danh dau', 'diem', 'trang thai',
 ]);
 
 const EXPLANATION_HEADER_KEYS = new Set([
-  'giai thich', 'giaithich', 'explanation', 'ghi chu', 'ghichu', 'note',
+  'giai thich', 'giaithich', 'explanation', 'ghi chu', 'ghichu', 'note', 'can cu', 'tai lieu',
 ]);
 
 const OPTION_HEADER_MAP = {
-  a: 'A', 'dap an a': 'A', 'phuong an a': 'A', 'option a': 'A', 'lua chon a': 'A',
-  b: 'B', 'dap an b': 'B', 'phuong an b': 'B', 'option b': 'B', 'lua chon b': 'B',
-  c: 'C', 'dap an c': 'C', 'phuong an c': 'C', 'option c': 'C', 'lua chon c': 'C',
-  d: 'D', 'dap an d': 'D', 'phuong an d': 'D', 'option d': 'D', 'lua chon d': 'D',
-  e: 'E', 'option e': 'E',
-  f: 'F', 'option f': 'F',
+  a: 'A', 'dap an a': 'A', 'phuong an a': 'A', 'option a': 'A', 'lua chon a': 'A', 'pa a': 'A', 'cau a': 'A', '1': 'A',
+  b: 'B', 'dap an b': 'B', 'phuong an b': 'B', 'option b': 'B', 'lua chon b': 'B', 'pa b': 'B', 'cau b': 'B', '2': 'B',
+  c: 'C', 'dap an c': 'C', 'phuong an c': 'C', 'option c': 'C', 'lua chon c': 'C', 'pa c': 'C', 'cau c': 'C', '3': 'C',
+  d: 'D', 'dap an d': 'D', 'phuong an d': 'D', 'option d': 'D', 'lua chon d': 'D', 'pa d': 'D', 'cau d': 'D', '4': 'D',
+  e: 'E', 'dap an e': 'E', 'phuong an e': 'E', 'option e': 'E',
+  f: 'F', 'dap an f': 'F', 'phuong an f': 'F', 'option f': 'F',
 };
 
-const LETTER_ONLY_RE = /^(?:đáp\s*án\s*|dap\s*an\s*|chọn\s*|chon\s*)?([A-Fa-f])\s*[.):]?$/i;
+const LETTER_ONLY_RE = /^(?:đáp\s*án\s*|dap\s*an\s*|phương\s*án\s*|phuong\s*an\s*|chọn\s*|chon\s*)?([A-Fa-f])\s*[.):]?$/i;
 const LEADING_LETTER_RE = /^\s*([A-Fa-f])\s*[.:)\-]\s*(.+)$/s;
+const TRUTHY_FLAG_RE = /^(?:x|✓|✔|1|true|yes|y|dung|đúng|correct|d|đ|100%?)$/i;
 
 function normHeader(val) {
   return stripAccents(String(val || ''))
@@ -35,6 +51,30 @@ function normHeader(val) {
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function isMostlyNumericColumn(rows, startRow, colIdx) {
+  let checked = 0;
+  let numeric = 0;
+  for (let i = startRow; i < Math.min(rows.length, startRow + 15); i++) {
+    const v = String(rows[i]?.[colIdx] || '').trim();
+    if (!v) continue;
+    checked++;
+    if (/^\d{1,6}(?:\.\d+)?$/.test(v) || v.length <= 3) numeric++;
+  }
+  return checked >= 3 && numeric / checked >= 0.75;
+}
+
+function avgTextLength(rows, startRow, colIdx) {
+  let sum = 0;
+  let cnt = 0;
+  for (let i = startRow; i < Math.min(rows.length, startRow + 20); i++) {
+    const v = String(rows[i]?.[colIdx] || '').trim();
+    if (!v) continue;
+    sum += v.length;
+    cnt++;
+  }
+  return cnt > 0 ? sum / cnt : 0;
 }
 
 /**
@@ -74,69 +114,182 @@ async function readAllSheetsRows(file) {
   return sheets;
 }
 
-export function detectColumns(rows) {
-  if (!rows || rows.length === 0) {
-    return {
-      has_header: false,
-      headers: [],
-      question_col: 0,
-      answer_col: 1,
-      option_cols: {},
-      explanation_col: null,
-      total_rows: 0,
-    };
-  }
-
-  const first = rows[0];
-  const normFirst = first.map(normHeader);
-
+function analyzeHeaderRow(row) {
+  const normCells = row.map(normHeader);
   let qCol = null;
   let aCol = null;
   let expCol = null;
+  let choiceCol = null;
+  let flagCol = null;
+  let sttCol = null;
   const optCols = {};
+  let score = 0;
 
-  normFirst.forEach((h, idx) => {
-    if (QUESTION_HEADER_KEYS.has(h) && qCol === null) qCol = idx;
-    else if (ANSWER_HEADER_KEYS.has(h) && aCol === null) aCol = idx;
-    else if (EXPLANATION_HEADER_KEYS.has(h) && expCol === null) expCol = idx;
-    else if (OPTION_HEADER_MAP[h]) optCols[OPTION_HEADER_MAP[h]] = idx;
+  normCells.forEach((h, idx) => {
+    if (!h) return;
+    if (STT_HEADER_KEYS.has(h) && sttCol === null) {
+      sttCol = idx;
+      score += 2;
+    } else if (QUESTION_HEADER_KEYS.has(h) && qCol === null) {
+      qCol = idx;
+      score += 6;
+    } else if (ANSWER_HEADER_KEYS.has(h) && aCol === null) {
+      aCol = idx;
+      score += 6;
+    } else if (CHOICE_TEXT_HEADER_KEYS.has(h) && choiceCol === null) {
+      choiceCol = idx;
+      score += 4;
+    } else if (IS_CORRECT_FLAG_KEYS.has(h) && flagCol === null) {
+      flagCol = idx;
+      score += 4;
+    } else if (EXPLANATION_HEADER_KEYS.has(h) && expCol === null) {
+      expCol = idx;
+      score += 2;
+    } else if (OPTION_HEADER_MAP[h] && !/^[1-4]$/.test(h)) {
+      optCols[OPTION_HEADER_MAP[h]] = idx;
+      score += 3;
+    }
   });
 
+  // Kiểm tra chứa từ khóa nếu chưa khớp tuyệt đối
   if (qCol === null) {
-    normFirst.forEach((h, idx) => {
-      if (qCol === null && (h.includes('cau hoi') || h.includes('question') || h.includes('noi dung')) && idx !== aCol) {
+    normCells.forEach((h, idx) => {
+      if (qCol === null && idx !== sttCol && idx !== aCol && (h.includes('cau hoi') || h.includes('question') || h.includes('noi dung'))) {
         qCol = idx;
+        score += 4;
       }
     });
   }
   const optValues = new Set(Object.values(optCols));
   if (aCol === null) {
-    normFirst.forEach((h, idx) => {
-      if (aCol === null && (h.includes('dap an') || h.includes('answer') || h.includes('ket qua') || h.includes('correct')) && !optValues.has(idx)) {
+    normCells.forEach((h, idx) => {
+      if (
+        aCol === null &&
+        idx !== qCol &&
+        !optValues.has(idx) &&
+        (h.includes('dap an') || h.includes('answer') || h.includes('ket qua') || h.includes('tra loi dung') || h.includes('phuong an dung'))
+      ) {
         aCol = idx;
+        score += 4;
+      }
+    });
+  }
+  if (Object.keys(optCols).length === 0) {
+    normCells.forEach((h, idx) => {
+      if (idx === qCol || idx === aCol || idx === sttCol) return;
+      if (/^(?:phuong an|dap an|lua chon|pa|cau)?\s*([a-f])$/.test(h)) {
+        const m = h.match(/([a-f])$/);
+        if (m) {
+          optCols[m[1].toUpperCase()] = idx;
+          score += 2;
+        }
       }
     });
   }
 
-  const hasHeader = qCol !== null || aCol !== null || Object.keys(optCols).length > 0;
+  return { score, qCol, aCol, expCol, choiceCol, flagCol, sttCol, optCols };
+}
 
-  if (qCol === null) {
-    if (first.length >= 3 && rows.length > 1 && /^\d+$/.test(rows[1][0])) qCol = 1;
+export function detectColumns(rows) {
+  if (!rows || rows.length === 0) {
+    return {
+      has_header: false,
+      header_row_idx: -1,
+      headers: [],
+      question_col: 0,
+      answer_col: 1,
+      option_cols: {},
+      choice_col: null,
+      flag_col: null,
+      explanation_col: null,
+      total_rows: 0,
+    };
+  }
+
+  // Quét 15 dòng đầu để tìm hàng tiêu đề thực sự (bỏ qua dòng tiêu đề chung của bảng)
+  let bestRowIdx = -1;
+  let bestAnalysis = { score: 0, qCol: null, aCol: null, expCol: null, choiceCol: null, flagCol: null, sttCol: null, optCols: {} };
+
+  const scanLimit = Math.min(rows.length, 15);
+  for (let r = 0; r < scanLimit; r++) {
+    const nonEmpty = rows[r].filter((c) => c.trim().length > 0).length;
+    if (nonEmpty < 2) continue;
+    const analysis = analyzeHeaderRow(rows[r]);
+    if (analysis.score > bestAnalysis.score) {
+      bestAnalysis = analysis;
+      bestRowIdx = r;
+    }
+  }
+
+  const hasHeader = bestAnalysis.score >= 4;
+  const headerRowIdx = hasHeader ? bestRowIdx : -1;
+  const dataStart = hasHeader ? headerRowIdx + 1 : 0;
+
+  let maxCols = 0;
+  for (let i = Math.max(0, headerRowIdx); i < Math.min(rows.length, dataStart + 20); i++) {
+    if (rows[i].length > maxCols) maxCols = rows[i].length;
+  }
+
+  let qCol = bestAnalysis.qCol;
+  let aCol = bestAnalysis.aCol;
+  const optCols = bestAnalysis.optCols || {};
+  const choiceCol = bestAnalysis.choiceCol;
+  const flagCol = bestAnalysis.flagCol;
+
+  // Chống chọn nhầm cột STT (số 1, 2, 34, 35...) làm cột Câu hỏi
+  if (qCol === null || isMostlyNumericColumn(rows, dataStart, qCol)) {
+    let bestTextCol = -1;
+    let bestLen = -1;
+    for (let c = 0; c < maxCols; c++) {
+      if (c === bestAnalysis.sttCol || c === aCol || c === flagCol) continue;
+      if (isMostlyNumericColumn(rows, dataStart, c)) continue;
+      const avgL = avgTextLength(rows, dataStart, c);
+      if (avgL > bestLen) {
+        bestLen = avgL;
+        bestTextCol = c;
+      }
+    }
+    if (bestTextCol >= 0) qCol = bestTextCol;
     else qCol = 0;
   }
+
+  // Nếu chưa tìm thấy cột Đáp án
   if (aCol === null) {
-    aCol = qCol + 1 < first.length ? qCol + 1 : 0;
+    if (choiceCol !== null) {
+      aCol = choiceCol;
+    } else {
+      // Tìm cột không phải STT và không phải qCol (ưu tiên cột ngay sau qCol hoặc cột cuối nếu có nhiều cột A/B/C/D)
+      const optSet = new Set(Object.values(optCols));
+      for (let c = 0; c < maxCols; c++) {
+        if (c !== qCol && c !== bestAnalysis.sttCol && !optSet.has(c) && c !== bestAnalysis.expCol) {
+          aCol = c;
+          if (c > qCol) break;
+        }
+      }
+      if (aCol === null) {
+        aCol = qCol + 1 < maxCols ? qCol + 1 : 0;
+      }
+    }
   }
 
-  const headers = hasHeader ? first : first.map((_, i) => `Cột ${i + 1}`);
+  const headerSource = hasHeader ? rows[headerRowIdx] : [];
+  const headers = [];
+  for (let c = 0; c < maxCols; c++) {
+    const h = String(headerSource[c] || '').trim();
+    headers.push(h || `Cột ${c + 1}`);
+  }
+
   return {
     has_header: hasHeader,
+    header_row_idx: headerRowIdx,
     headers,
     question_col: qCol,
     answer_col: aCol,
     option_cols: optCols,
-    explanation_col: expCol,
-    total_rows: rows.length - (hasHeader ? 1 : 0),
+    choice_col: choiceCol,
+    flag_col: flagCol,
+    explanation_col: bestAnalysis.expCol,
+    total_rows: Math.max(0, rows.length - dataStart),
   };
 }
 
@@ -170,7 +323,7 @@ function resolveAnswerEntry(rawAnswer, options) {
 
 function extractItemsFromSheet(sheetName, rows, overrides = {}) {
   const detected = detectColumns(rows);
-  const useHeader = overrides.hasHeader !== undefined ? overrides.hasHeader : detected.has_header;
+  const dataStart = detected.has_header ? detected.header_row_idx + 1 : 0;
   const qIdx =
     overrides.questionCol !== undefined && overrides.questionCol !== '' && overrides.questionCol !== 'auto'
       ? Number(overrides.questionCol)
@@ -181,15 +334,66 @@ function extractItemsFromSheet(sheetName, rows, overrides = {}) {
       : detected.answer_col;
   const optCols = detected.option_cols;
   const expIdx = detected.explanation_col;
+  const flagIdx = detected.flag_col;
 
-  const dataRows = useHeader ? rows.slice(1) : rows;
+  const dataRows = rows.slice(dataStart);
+
+  // Kiểm tra trường hợp bảng xếp dọc: có cột đánh dấu Đúng/Sai (flagIdx) và câu hỏi lặp lại hoặc để trống ở dòng phương án tiếp theo
+  const isVerticalFlagMode =
+    flagIdx !== null &&
+    flagIdx !== qIdx &&
+    flagIdx !== aIdx &&
+    overrides.questionCol === 'auto';
+
+  if (isVerticalFlagMode) {
+    const grouped = new Map();
+    let lastQText = '';
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+    for (const row of dataRows) {
+      const qRaw = String(row[qIdx] || '').trim();
+      const choiceRaw = String(row[aIdx] || '').trim();
+      const flagRaw = String(row[flagIdx] || '').trim();
+      if (qRaw) lastQText = qRaw;
+      const activeQ = qRaw || lastQText;
+      if (!activeQ || !choiceRaw) continue;
+
+      const normQ = normalizeText(activeQ);
+      if (!grouped.has(normQ)) {
+        grouped.set(normQ, {
+          question_text: activeQ,
+          normalized_question: normQ,
+          answer_text: '',
+          original_label: '',
+          options: {},
+          explanation: expIdx !== null ? String(row[expIdx] || '').trim() : '',
+          sheet_name: sheetName,
+        });
+      }
+      const rec = grouped.get(normQ);
+      const optIdx = Object.keys(rec.options).length;
+      const letter = letters[optIdx] || String(optIdx + 1);
+      const cleanChoice = cleanOptionPrefix(choiceRaw);
+      rec.options[letter] = cleanChoice;
+      if (TRUTHY_FLAG_RE.test(flagRaw)) {
+        rec.answer_text = cleanChoice;
+        rec.original_label = letter;
+      }
+    }
+
+    const verticalItems = Array.from(grouped.values()).filter((it) => it.question_text && it.answer_text);
+    if (verticalItems.length > 0) return verticalItems;
+  }
+
+  // Chế độ bảng ngang tiêu chuẩn (phổ biến nhất)
   const items = [];
-
   for (const row of dataRows) {
     if (qIdx >= row.length || aIdx >= row.length) continue;
     const qText = String(row[qIdx] || '').trim();
     const rawAns = String(row[aIdx] || '').trim();
     if (!qText || !rawAns) continue;
+    // Bỏ qua dòng lặp lại tiêu đề giữa bảng
+    if (QUESTION_HEADER_KEYS.has(normHeader(qText)) && ANSWER_HEADER_KEYS.has(normHeader(rawAns))) continue;
 
     const options = {};
     for (const [letter, colIdx] of Object.entries(optCols)) {
@@ -214,7 +418,7 @@ function extractItemsFromSheet(sheetName, rows, overrides = {}) {
   return items;
 }
 
-export async function previewSourceFile(file) {
+export async function previewSourceFile(file, overrides = {}) {
   const sheets = await readAllSheetsRows(file);
   if (!sheets.length) {
     throw new Error('File Excel/CSV không có dữ liệu trong bất kỳ sheet nào.');
@@ -225,6 +429,7 @@ export async function previewSourceFile(file) {
     return {
       name: s.name,
       total_rows: det.total_rows,
+      header_row_idx: det.header_row_idx,
       headers: det.headers,
       question_col: det.question_col,
       answer_col: det.answer_col,
@@ -232,17 +437,26 @@ export async function previewSourceFile(file) {
     };
   });
 
+  const primarySheet = sheets[0];
   const primary = sheetSummaries[0];
   const totalRowsAll = sheetSummaries.reduce((acc, s) => acc + s.total_rows, 0);
+
+  // Trích xuất thử 3 câu mẫu đầu tiên để người dùng nhìn thấy ngay trước khi Lưu
+  const samplePreview = extractItemsFromSheet(primarySheet.name, primarySheet.rows, {
+    questionCol: overrides.questionCol ?? 'auto',
+    answerCol: overrides.answerCol ?? 'auto',
+  }).slice(0, 3);
 
   return {
     sheet_count: sheetSummaries.length,
     sheets: sheetSummaries,
     headers: primary.headers,
+    header_row_idx: primary.header_row_idx,
     question_col: primary.question_col,
     answer_col: primary.answer_col,
     option_cols: primary.option_cols,
     total_rows: totalRowsAll,
+    sample_preview: samplePreview,
   };
 }
 
@@ -294,7 +508,6 @@ export async function parseSourceFile(file, overrides = {}) {
   const sheetStats = [];
 
   for (const s of targetSheets) {
-    // Nếu đang đọc tất cả các sheet và người dùng để 'auto', tự động nhận diện cột chuẩn cho từng sheet riêng biệt
     const sheetItems = extractItemsFromSheet(s.name, s.rows, overrides);
     if (sheetItems.length > 0) {
       allItems.push(...sheetItems);

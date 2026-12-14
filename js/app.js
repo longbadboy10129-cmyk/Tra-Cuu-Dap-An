@@ -783,6 +783,39 @@ async function refreshDatasetsUI() {
   }
 }
 
+function renderImportSamplePreview(samples) {
+  const box = document.getElementById('importSamplePreview');
+  if (!box) return;
+  if (!samples || !samples.length) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  box.classList.remove('hidden');
+  box.innerHTML =
+    `<div class="muted" style="font-weight:700; color:#93c5fd;">Xem trước ${samples.length} câu đầu sẽ được lưu (kiểm tra xem đúng cột Câu hỏi & Đáp án chưa):</div>` +
+    samples
+      .map(
+        (s, i) => `
+      <div class="item-card" style="padding:8px 10px;">
+        <div style="font-size:12px;"><b>Hỏi ${i + 1}:</b> ${escapeHtml(s.question_text)}</div>
+        <div style="font-size:12.5px; font-weight:700; color:var(--success-bright);">✔ Đáp án: ${escapeHtml(s.answer_text)}</div>
+      </div>`
+      )
+      .join('');
+}
+
+async function refreshImportPreviewOnColChange() {
+  if (!state.selectedImportFile || state.selectedImportFile.name.toLowerCase().endsWith('.json')) return;
+  try {
+    const info = await previewSourceFile(state.selectedImportFile, {
+      questionCol: document.getElementById('importQCol').value,
+      answerCol: document.getElementById('importACol').value,
+    });
+    renderImportSamplePreview(info.sample_preview || []);
+  } catch {}
+}
+
 async function handleSelectImportFile(file) {
   state.selectedImportFile = file;
   const previewBox = document.getElementById('importPreviewBox');
@@ -796,6 +829,7 @@ async function handleSelectImportFile(file) {
     document.getElementById('importQCol').innerHTML = '<option value="auto">Tự động (JSON)</option>';
     document.getElementById('importACol').innerHTML = '<option value="auto">Tự động (JSON)</option>';
     document.getElementById('importDetectInfo').textContent = 'File JSON — sẵn sàng lưu vào bộ nhớ máy.';
+    renderImportSamplePreview([]);
     return;
   }
 
@@ -835,9 +869,11 @@ async function handleSelectImportFile(file) {
 
     const optKeys = Object.keys(info.option_cols || {});
     const sheetNamesText = multiSheet ? ` · Các sheet: ${sheets.map((s) => `${s.name} (${s.total_rows})`).join(', ')}` : '';
+    const hdrRowNote = info.header_row_idx >= 0 ? ` · Dòng tiêu đề: #${info.header_row_idx + 1}` : '';
     document.getElementById('importDetectInfo').textContent =
-      `Phát hiện ${sheets.length} sheet, tổng ~${info.total_rows} dòng${sheetNamesText}` +
-      (optKeys.length ? ` · Tự động nhận cột đáp án: ${optKeys.join(', ')}` : '');
+      `Phát hiện ${sheets.length} sheet, tổng ~${info.total_rows} dòng${hdrRowNote}${sheetNamesText}` +
+      (optKeys.length ? ` · Cột đáp án A-D: ${optKeys.join(', ')}` : '');
+    renderImportSamplePreview(info.sample_preview || []);
     previewBox.classList.remove('hidden');
   } catch (err) {
     showToast(err.message, 3500);
@@ -908,22 +944,47 @@ async function handleDedupeAll() {
 
 async function renderDbSearch() {
   const q = document.getElementById('searchDbInput').value.trim();
-  const items = await searchQuestions(q, 30);
+  const items = await searchQuestions(q, 40);
   const listEl = document.getElementById('dbQuestionsList');
   if (!items.length) {
-    listEl.innerHTML = `<div class="muted">Không có câu hỏi nào.</div>`;
+    listEl.innerHTML = `<div class="muted">Không có câu hỏi nào khớp từ khóa.</div>`;
     return;
   }
   listEl.innerHTML = items
-    .map(
-      (it) => `
-    <div class="item-card">
-      <div style="font-size:12.5px;">${escapeHtml(it.question_text)}</div>
-      <div style="font-size:13px; font-weight:700; color:var(--success-bright);">✔ ${escapeHtml(it.answer_text)} ${
-        it.original_label ? `<span class="muted">(Gốc ${escapeHtml(it.original_label)})</span>` : ''
-      }</div>
-    </div>`
-    )
+    .map((it) => {
+      const opts = it.options || {};
+      const optKeys = Object.keys(opts);
+      const optsHtml = optKeys.length
+        ? `<div class="option-grid" style="margin-top:6px;">
+            ${optKeys
+              .map(
+                (k) => `<div class="opt-row ${k === it.original_label ? 'is-correct' : ''}">
+                  <strong>${escapeHtml(k)}.</strong>
+                  <span>${escapeHtml(opts[k])}</span>
+                </div>`
+              )
+              .join('')}
+          </div>`
+        : '';
+      return `
+      <div class="item-card hit">
+        <div class="row" style="justify-content:space-between;">
+          <span class="muted">${escapeHtml(it.dataset_name || '')}${it.sheet_name ? ` · ${escapeHtml(it.sheet_name)}` : ''}</span>
+          ${it.original_label ? `<span class="badge badge-success">Gốc ${escapeHtml(it.original_label)}</span>` : ''}
+        </div>
+        <div style="font-size:13px; font-weight:600;">${escapeHtml(it.question_text)}</div>
+        <div style="font-size:13.5px; font-weight:800; color:var(--success-bright);">✔ ${escapeHtml(it.answer_text)}</div>
+        ${
+          optsHtml || it.explanation
+            ? `<details>
+                <summary class="muted" style="cursor:pointer; color:#93c5fd;">Xem chi tiết phương án & giải thích ▾</summary>
+                ${optsHtml}
+                ${it.explanation ? `<div class="muted" style="margin-top:6px;">💡 ${escapeHtml(it.explanation)}</div>` : ''}
+              </details>`
+            : ''
+        }
+      </div>`;
+    })
     .join('');
 }
 
@@ -1196,6 +1257,8 @@ function bindEvents() {
     const f = e.target.files?.[0];
     if (f) handleSelectImportFile(f);
   });
+  document.getElementById('importQCol').addEventListener('change', refreshImportPreviewOnColChange);
+  document.getElementById('importACol').addEventListener('change', refreshImportPreviewOnColChange);
   document.getElementById('btnConfirmImport').addEventListener('click', confirmImportDataset);
   document.getElementById('btnLoadSample').addEventListener('click', loadSampleDataset);
   document.getElementById('btnDedupeAll').addEventListener('click', handleDedupeAll);
