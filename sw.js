@@ -1,15 +1,15 @@
-const CACHE_NAME = 'pc-answer-scanner-ios-v11';
+const CACHE_NAME = 'pc-answer-scanner-ios-v12';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=11',
+  './styles.css?v=12',
   './manifest.webmanifest',
   './icons/icon-192.svg',
   './icons/icon-512.svg',
   './vendor/xlsx.full.min.js',
   './vendor/pdf.min.js',
   './vendor/pdf.worker.min.js',
-  './js/app.js?v=11',
+  './js/app.js?v=12',
   './js/storage.js',
   './js/demoire.js',
   './js/matcher.js',

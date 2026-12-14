@@ -10,7 +10,7 @@
   <title>Quét Đáp Án Màn Hình PC · iOS PWA</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icons/icon-192.svg" />
-  <link rel="stylesheet" href="./styles.css?v=11" />
+  <link rel="stylesheet" href="./styles.css?v=12" />
   <script src="./vendor/xlsx.full.min.js" defer></script>
   <script src="./vendor/pdf.min.js" defer></script>
 </head>
@@ -31,6 +31,7 @@
       </p>
       <div class="placeholder-actions">
         <button id="btnStartCamera" class="btn btn-success">📷 Bật Camera trực tiếp</button>
+        <button id="btnQuickOpenTools" class="btn btn-primary" type="button">🖼️ Tra cứu Nhiều Ảnh / PDF</button>
         <button id="btnNativeCapture" class="btn btn-secondary">📸 Chụp qua Camera máy</button>
       </div>
     </div>
@@ -95,7 +96,7 @@
         <div id="hudSummary" class="hud-summary">
           <div class="hud-meta-row">
             <div id="hudBadges" class="hud-badges">
-              <span class="badge badge-neutral">Độc lập iOS · v11 · Ngưỡng ≥ 90%</span>
+              <span class="badge badge-neutral">Độc lập iOS/PC · v12 · Ngưỡng ≥ 90%</span>
             </div>
             <button id="hudExpandLabel" class="hud-expand-label" type="button">Chi tiết ↑</button>
           </div>
@@ -226,18 +227,36 @@
           <button class="tab-btn" data-tab="tabTextTest" type="button">⌨️ Test Nhanh</button>
         </div>
 
-        <!-- Tab 1: Upload Ảnh -->
+        <!-- Tab 1: Upload Nhiều Ảnh (Desktop & Mobile) -->
         <div id="tabImage" class="panel">
-          <div class="panel-title"><span>Tải ảnh chụp màn hình PC từ thư viện</span></div>
-          <label class="dropzone" for="uploadImageInput">
-            <strong>🖼️ Chọn ảnh từ Thư viện Ảnh iPhone / Tệp</strong>
-            <span>Tự động xóa sọc màn PC ngay trên máy, lọc chói và đối chiếu đáp án khớp ≥ 90%</span>
+          <div class="panel-title">
+            <span>Tải 1 hoặc nhiều ảnh chụp màn hình PC (Kéo-thả hoặc Ctrl+V)</span>
+            <button id="btnClearUploadImgs" class="btn btn-secondary btn-sm hidden" type="button">🗑️ Xóa danh sách</button>
+          </div>
+          <label id="uploadImageDropzone" class="dropzone" for="uploadImageInput">
+            <strong>🖼️ Chọn NHIỀU ảnh cùng lúc (hoặc kéo-thả / bấm Ctrl+V dán ảnh)</strong>
+            <span>Tự động xóa sọc cầu vồng & sọc ngang/dọc chuyên sâu cho ảnh chụp từ máy ảnh/Zalo, đọc toàn bộ câu trong từng ảnh</span>
           </label>
-          <input id="uploadImageInput" type="file" accept="image/*" class="hidden" />
+          <input id="uploadImageInput" type="file" accept="image/*" multiple class="hidden" />
 
-          <div class="switch-row">
-            <span>Chế độ ảnh chứa nhiều câu hỏi cùng lúc</span>
-            <input id="chkUploadMulti" type="checkbox" />
+          <div id="uploadSelectedList" class="upload-file-grid hidden"></div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="uploadDemoireStrength">Mức xóa sọc cho ảnh tải lên</label>
+              <select id="uploadDemoireStrength" class="select">
+                <option value="heavy" selected>🔥 Siêu mạnh (Ảnh chụp màn PC / Zalo)</option>
+                <option value="strong">Mạnh (Sọc ngang + dọc)</option>
+                <option value="standard">Chuẩn (Cân bằng)</option>
+                <option value="off">Tắt lọc sọc (Ảnh chụp màn hình gốc)</option>
+              </select>
+            </div>
+            <div class="field" style="justify-content:flex-end;">
+              <div class="switch-row" style="padding:8px 10px; background:#0d1526; border:1px solid var(--border); border-radius:11px;">
+                <span>Đọc tất cả câu trong mỗi ảnh</span>
+                <input id="chkUploadMulti" type="checkbox" checked />
+              </div>
+            </div>
           </div>
 
           <div class="row-wrap">
@@ -259,6 +278,7 @@
             </div>
           </div>
 
+          <div id="uploadBatchSummary" class="hidden item-card hit"></div>
           <div id="uploadImageResults" class="list-stack"></div>
         </div>
 
@@ -306,7 +326,7 @@
   <div id="modalSettings" class="modal-backdrop hidden">
     <div class="modal-sheet">
       <div class="modal-header">
-        <h3>⚙️ Cài Đặt AI Vision & Quét PC · v11</h3>
+        <h3>⚙️ Cài Đặt AI Vision & Quét PC · v12</h3>
         <button class="icon-close" data-close="modalSettings" type="button">✕</button>
       </div>
       <div class="modal-body">
@@ -404,6 +424,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=11"></script>
+  <script type="module" src="./js/app.js?v=12"></script>
 </body>
 </html>

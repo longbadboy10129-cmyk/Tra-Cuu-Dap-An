@@ -50,10 +50,10 @@ function separableBoxBlurFloat(src, w, h, radius) {
 }
 
 /**
- * Triệt tiêu sọc quét tuần hoàn ngang & dọc (scanline moiré) bằng cách tách thành phần cao tần
+ * Triệt tiêu sọc quét tuần hoàn ngang & dọc (scanline + vertical column moiré) bằng cách tách thành phần cao tần
  * dọc theo trung bình hàng/cột và giảm biên độ dao động sọc.
  */
-function suppressPeriodicScanlines(Y, w, h, factor) {
+function suppressPeriodicScanlines(Y, w, h, factor, alsoVertical = false) {
   const rowMean = new Float32Array(h);
   for (let y = 0; y < h; y++) {
     let s = 0;
@@ -89,6 +89,38 @@ function suppressPeriodicScanlines(Y, w, h, factor) {
       }
     }
   }
+
+  // Khử thêm sọc dọc tuần hoàn (vertical banding) cho ảnh chụp từ điện thoại không có khử sọc
+  if (alsoVertical) {
+    const colMean = new Float32Array(w);
+    for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (let y = 0; y < h; y++) s += Y[y * w + x];
+      colMean[x] = s / h;
+    }
+    const colSmooth = new Float32Array(w);
+    for (let x = 0; x < w; x++) {
+      let s = 0;
+      let c = 0;
+      for (let k = -r; k <= r; k++) {
+        const nx = Math.min(w - 1, Math.max(0, x + k));
+        s += colMean[nx];
+        c++;
+      }
+      colSmooth[x] = s / c;
+    }
+    const vFactor = factor * 0.85;
+    for (let x = 0; x < w; x++) {
+      const diff = colMean[x] - colSmooth[x];
+      if (Math.abs(diff) < 14) {
+        const corr = diff * vFactor;
+        for (let y = 0; y < h; y++) {
+          Y[y * w + x] -= corr;
+        }
+      }
+    }
+  }
+
   return rippleEnergy / h;
 }
 
@@ -249,20 +281,31 @@ export async function removePcScreenMoireClient(blobOrCanvas, options = {}) {
     Cr[i] = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
   }
 
-  // Tham số theo mức độ xóa sọc (dùng LUT 3x3 cho cả 3 mức để chạy < 100ms trên iPhone và giữ sắc cạnh chữ)
+  // Tham số theo mức độ xóa sọc:
+  // - light/standard/strong: LUT 3x3 cực nhanh cho camera iPhone
+  // - heavy: chuyên sâu cho ảnh chụp màn hình PC gửi từ máy ảnh/Zalo (khử sọc cầu vồng 2 lượt + sọc ngang/dọc + tăng nét chữ)
+  const isHeavy = strength === 'heavy';
   const cfg =
     strength === 'light'
-      ? { chromaR: 3, scanFactor: 0.55, sigmaRange: 16, sharpAmt: 0.5, biRadius: 1 }
+      ? { chromaR: 3, scanFactor: 0.55, sigmaRange: 16, sharpAmt: 0.5, biRadius: 1, verticalScan: false, chromaPasses: 1 }
+      : isHeavy
+      ? { chromaR: 7, scanFactor: 0.94, sigmaRange: 25, sharpAmt: 0.85, biRadius: 2, verticalScan: true, chromaPasses: 2 }
       : strength === 'strong'
-      ? { chromaR: 5, scanFactor: 0.92, sigmaRange: 24, sharpAmt: 0.72, biRadius: 1 }
-      : { chromaR: 4, scanFactor: 0.78, sigmaRange: 20, sharpAmt: 0.6, biRadius: 1 };
+      ? { chromaR: 5, scanFactor: 0.92, sigmaRange: 24, sharpAmt: 0.72, biRadius: 1, verticalScan: true, chromaPasses: 1 }
+      : { chromaR: 4, scanFactor: 0.78, sigmaRange: 20, sharpAmt: 0.6, biRadius: 1, verticalScan: false, chromaPasses: 1 };
 
-  // 2. Xóa sọc cầu vồng RGB bằng làm mịn kênh sắc độ Cb, Cr (1 lượt siêu tốc)
-  const cbClean = separableBoxBlurFloat(Cb, w, h, cfg.chromaR);
-  const crClean = separableBoxBlurFloat(Cr, w, h, cfg.chromaR);
+  // 2. Xóa sọc cầu vồng RGB trên kênh sắc độ Cb, Cr (không làm mờ cạnh chữ trên kênh sáng Y)
+  const cbClean =
+    cfg.chromaPasses > 1
+      ? separableBoxBlurFloat(separableBoxBlurFloat(Cb, w, h, cfg.chromaR), w, h, Math.max(3, cfg.chromaR - 2))
+      : separableBoxBlurFloat(Cb, w, h, cfg.chromaR);
+  const crClean =
+    cfg.chromaPasses > 1
+      ? separableBoxBlurFloat(separableBoxBlurFloat(Cr, w, h, cfg.chromaR), w, h, Math.max(3, cfg.chromaR - 2))
+      : separableBoxBlurFloat(Cr, w, h, cfg.chromaR);
 
-  // 3. Khử sọc ngang tuần hoàn (scanline) + lọc Bilateral LUT bảo toàn cạnh chữ trên kênh sáng Y
-  const rippleAvg = suppressPeriodicScanlines(Y, w, h, cfg.scanFactor);
+  // 3. Khử sọc ngang (+ sọc dọc nếu mức Mạnh/Siêu mạnh) + lọc Bilateral LUT bảo toàn cạnh chữ
+  const rippleAvg = suppressPeriodicScanlines(Y, w, h, cfg.scanFactor, cfg.verticalScan);
   const ySmooth = fastBilateralLUT(Y, w, h, cfg.sigmaRange, cfg.biRadius);
 
   // 4. Cân bằng tương phản chống chói màn hình PC (2% - 98% histogram percentile)

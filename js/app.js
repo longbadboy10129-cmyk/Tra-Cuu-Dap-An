@@ -61,7 +61,8 @@ const state = {
   lastCapturedUrl: '',
   freezeTimer: null,
   selectedImportFile: null,
-  selectedUploadImg: null,
+  selectedUploadImgs: [],
+  uploadSeq: 0,
   selectedPdfFile: null,
   datasets: [],
   cachedActiveQuestions: null,
@@ -107,7 +108,7 @@ function escapeHtml(str) {
 }
 
 // ==================== PWA SERVICE WORKER (TỰ ĐỘNG CẬP NHẬT BẢN MỚI) ====================
-const APP_VERSION = 'v11';
+const APP_VERSION = 'v12';
 if ('serviceWorker' in navigator) {
   let reloadingForSw = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -609,7 +610,7 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
             matched: true,
           });
         }
-        multiItems.push({ index: i + 1, ...m });
+        multiItems.push({ index: i + 1, question_number: it.number || '', ...m });
       }
       if (matchedCount === 0 && multiItems[0]) {
         await recordScanHistory({
@@ -875,7 +876,7 @@ function renderHudResult(data) {
             <div class="hud-multi-item hit">
               <div class="hud-multi-top">
                 <div class="hud-badges">
-                  <span class="badge badge-neutral">Câu ${it.index}</span>
+                  <span class="badge badge-neutral">${it.question_number ? `Câu ${escapeHtml(it.question_number)}` : `Câu ${it.index}`}</span>
                   ${pcTag}
                   <span class="badge badge-success">${Math.round(r.score)}%</span>
                   ${varTag}
@@ -1551,14 +1552,15 @@ async function renderDbSearch() {
     .join('');
 }
 
-// ==================== TRA CỨU ẢNH, PDF & TEST VĂN BẢN ====================
-function renderBatchResults(containerEl, items) {
+// ==================== TRA CỨU NHIỀU ẢNH, PDF & TEST VĂN BẢN ====================
+function renderBatchResultsHtml(items) {
   if (!items || !items.length) {
-    containerEl.innerHTML = `<div class="muted">Không trích xuất được câu hỏi nào.</div>`;
-    return;
+    return `<div class="muted">Không trích xuất được câu hỏi nào.</div>`;
   }
-  containerEl.innerHTML = items
+  return items
     .map((it) => {
+      const qNumLabel = it.question_number ? `Câu ${escapeHtml(it.question_number)}` : `Câu #${it.index || ''}`;
+      const qPrefixInline = it.question_number ? `<strong style="color:#93c5fd;">Câu ${escapeHtml(it.question_number)}:</strong> ` : '';
       if (it.matched && it.result) {
         const r = it.result;
         const variantBadge =
@@ -1567,54 +1569,154 @@ function renderBatchResults(containerEl, items) {
               ? `<span class="badge ${(r.option_set_score || 0) >= 65 ? 'badge-success' : 'badge-shuffle'}">🧩 Bộ A-D ${Math.round(r.option_set_score || 0)}%</span>`
               : `<span class="badge badge-shuffle">⚠ ${it.same_question_variants} biến thể</span>`
             : '';
+        const showOpts = Object.keys(it.scanned_options || {}).length > 0 ? it.scanned_options : r.options || {};
+        const activeLetter = Object.keys(it.scanned_options || {}).length > 0 ? r.pc_option_letter : r.original_label;
+        const optsHtml = Object.keys(showOpts).length
+          ? `<div class="option-grid" style="margin-top:6px;">
+              ${Object.keys(showOpts)
+                .map(
+                  (k) => `<div class="opt-row ${k === activeLetter ? 'is-correct' : ''}">
+                    <strong>${escapeHtml(k)}.</strong>
+                    <span>${escapeHtml(showOpts[k])}</span>
+                  </div>`
+                )
+                .join('')}
+            </div>`
+          : '';
         return `
         <div class="item-card hit">
           <div class="row-wrap" style="justify-content:space-between;">
             <div class="hud-badges">
+              <span class="badge badge-neutral" style="font-weight:800;">${qNumLabel}</span>
               ${r.pc_option_letter ? `<span class="badge badge-pc-letter">Chọn ${escapeHtml(r.pc_option_letter)}</span>` : ''}
               <span class="badge badge-success">Khớp ${Math.round(r.score)}%</span>
               ${variantBadge}
               ${r.is_shuffled ? `<span class="badge badge-shuffle">🔀 Đảo từ ${escapeHtml(r.original_label)}</span>` : ''}
             </div>
-            <span class="muted">Câu #${it.index || ''}${r.sheet_name ? ` · ${escapeHtml(r.sheet_name)}` : ''}</span>
+            <span class="muted">${r.sheet_name ? escapeHtml(r.sheet_name) : ''}</span>
           </div>
-          <div style="font-size:12.5px; color:#cbd5e1;">Hỏi: ${escapeHtml(r.question_short)}</div>
+          <div style="font-size:12.5px; color:#cbd5e1;">${qPrefixInline}${escapeHtml(r.question_short)}</div>
           <div style="font-size:14px; font-weight:800; color:var(--success-bright);">✔ ${escapeHtml(r.answer_short)}</div>
           <details>
-            <summary class="muted" style="cursor:pointer;">Xem toàn văn câu hỏi & đáp án</summary>
+            <summary class="muted" style="cursor:pointer;">Xem toàn văn câu hỏi, A/B/C/D & đáp án</summary>
             <div style="margin-top:6px; font-size:12.5px;">
               <div><b>Câu hỏi:</b> ${escapeHtml(r.question_full)}</div>
               <div style="margin-top:4px; color:#d1fae5;"><b>Đáp án đầy đủ:</b> ${escapeHtml(r.answer_full)}</div>
               ${r.explanation ? `<div class="muted" style="margin-top:4px;">💡 ${escapeHtml(r.explanation)}</div>` : ''}
+              ${optsHtml}
             </div>
           </details>
         </div>`;
       }
+      const bestCand = (it.candidates || [])[0];
       return `
       <div class="item-card miss">
         <div class="row" style="justify-content:space-between;">
-          <span class="badge badge-danger">Dưới ngưỡng (${Math.round(it.best_score || 0)}%)</span>
-          <span class="muted">Câu #${it.index || ''}</span>
+          <div class="hud-badges">
+            <span class="badge badge-neutral" style="font-weight:800;">${qNumLabel}</span>
+            <span class="badge badge-danger">Dưới ngưỡng (${Math.round(it.best_score || 0)}%)</span>
+          </div>
         </div>
-        <div style="font-size:12.5px;">${escapeHtml(it.scanned_question_short || it.scanned_question || '(Không rõ)')}</div>
+        <div style="font-size:12.5px;">${qPrefixInline}${escapeHtml(it.scanned_question_short || it.scanned_question || '(Không rõ)')}</div>
+        ${bestCand ? `<div class="muted">Gần nhất (${Math.round(bestCand.score)}%): ${escapeHtml(bestCand.answer_short)}</div>` : ''}
       </div>`;
     })
     .join('');
 }
 
+function renderBatchResults(containerEl, items) {
+  containerEl.innerHTML = renderBatchResultsHtml(items);
+}
+
+function renderUploadSelectedList() {
+  const listEl = document.getElementById('uploadSelectedList');
+  const clearBtn = document.getElementById('btnClearUploadImgs');
+  const previewBtn = document.getElementById('btnPreviewDemoire');
+  const scanBtn = document.getElementById('btnScanUploadedImg');
+  const count = state.selectedUploadImgs.length;
+
+  previewBtn.disabled = count === 0;
+  scanBtn.disabled = count === 0;
+  scanBtn.textContent = count > 1 ? `🔍 Quét & Tìm Đáp Án (${count} ảnh)` : '🔍 Quét & Tìm Đáp Án';
+  if (clearBtn) clearBtn.classList.toggle('hidden', count === 0);
+
+  if (!count) {
+    listEl.classList.add('hidden');
+    listEl.innerHTML = '';
+    return;
+  }
+
+  listEl.classList.remove('hidden');
+  listEl.innerHTML = state.selectedUploadImgs
+    .map(
+      (entry, idx) => `
+    <div class="upload-file-chip">
+      <button type="button" class="upload-file-remove" data-rm-upload="${entry.id}" title="Bỏ ảnh này">✕</button>
+      <img src="${entry.url}" alt="Ảnh ${idx + 1}" />
+      <div class="upload-file-name" title="${escapeHtml(entry.file.name)}">#${idx + 1} · ${escapeHtml(entry.file.name)}</div>
+    </div>`
+    )
+    .join('');
+
+  listEl.querySelectorAll('[data-rm-upload]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      removeUploadImageById(Number(btn.dataset.rmUpload));
+    });
+  });
+}
+
+function addUploadImages(fileList) {
+  const files = Array.from(fileList || []).filter((f) => f && (f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|heic)$/i.test(f.name || '')));
+  if (!files.length) return 0;
+  for (const file of files) {
+    state.uploadSeq += 1;
+    state.selectedUploadImgs.push({
+      id: state.uploadSeq,
+      file,
+      url: URL.createObjectURL(file),
+    });
+  }
+  document.getElementById('demoireCompareBox').classList.add('hidden');
+  renderUploadSelectedList();
+  return files.length;
+}
+
+function removeUploadImageById(id) {
+  const idx = state.selectedUploadImgs.findIndex((x) => x.id === id);
+  if (idx >= 0) {
+    URL.revokeObjectURL(state.selectedUploadImgs[idx].url);
+    state.selectedUploadImgs.splice(idx, 1);
+  }
+  renderUploadSelectedList();
+}
+
+function clearUploadImages() {
+  for (const entry of state.selectedUploadImgs) {
+    URL.revokeObjectURL(entry.url);
+  }
+  state.selectedUploadImgs = [];
+  document.getElementById('demoireCompareBox').classList.add('hidden');
+  document.getElementById('uploadBatchSummary').classList.add('hidden');
+  document.getElementById('uploadImageResults').innerHTML = '';
+  renderUploadSelectedList();
+}
+
 async function previewDemoireOnUpload() {
-  if (!state.selectedUploadImg) return;
+  const first = state.selectedUploadImgs[0];
+  if (!first) return;
   const btn = document.getElementById('btnPreviewDemoire');
   btn.disabled = true;
   btn.textContent = 'Đang xóa sọc...';
 
   try {
-    document.getElementById('imgBefore').src = URL.createObjectURL(state.selectedUploadImg);
-    const strength = state.settings.demoireStrength === 'off' ? 'standard' : state.settings.demoireStrength;
-    const res = await removePcScreenMoireClient(state.selectedUploadImg, { strength });
+    document.getElementById('imgBefore').src = first.url;
+    const strengthSel = document.getElementById('uploadDemoireStrength');
+    const chosen = strengthSel ? strengthSel.value : 'heavy';
+    const strength = chosen === 'off' ? 'heavy' : chosen;
+    const res = await removePcScreenMoireClient(first.file, { strength, maxSide: 1600, quality: 0.88 });
     document.getElementById('imgAfter').src = res.cleanedDataUrl;
     document.getElementById('demoireStatsText').textContent =
-      `Đã lọc sọc màn hình PC ngay trên máy trong ${res.elapsedMs} ms (mức ${res.strength} · ${res.width}×${res.height}px).`;
+      `Ảnh #1 (${first.file.name}): Đã xóa sọc 2 chiều ngay trên máy trong ${res.elapsedMs} ms (mức ${res.strength} · ${res.width}×${res.height}px).`;
     document.getElementById('demoireCompareBox').classList.remove('hidden');
   } catch (err) {
     showToast(err.message);
@@ -1624,30 +1726,158 @@ async function previewDemoireOnUpload() {
   }
 }
 
+async function processOneUploadImage(file, demoireStrength, multi, dbQuestions, minScore) {
+  const t0 = performance.now();
+  const cleaned = await removePcScreenMoireClient(file, {
+    strength: demoireStrength,
+    maxSide: 1600,
+    quality: 0.88,
+  });
+
+  const visionRes = await extractFromImageVision(cleaned.cleanedBase64, state.settings, multi);
+  if (visionRes.modelSwitched && visionRes.resolvedModel) {
+    state.settings.model = visionRes.resolvedModel;
+    saveSettings();
+    syncSettingsForm();
+  }
+
+  const extracted =
+    Array.isArray(visionRes.items) && visionRes.items.length
+      ? visionRes.items
+      : visionRes.question
+        ? [{ number: '', question: visionRes.question, options: visionRes.options || {} }]
+        : [];
+
+  let matchedCount = 0;
+  const results = [];
+  for (let i = 0; i < extracted.length; i++) {
+    const it = extracted[i];
+    const m = matchQuestion(it.question, dbQuestions, it.options || {}, minScore, 5);
+    if (m.matched && m.result) {
+      matchedCount++;
+      await recordScanHistory({
+        source_type: 'upload',
+        ocr_engine: visionRes.engine,
+        scanned_question: it.question,
+        matched_question_short: m.result.question_short,
+        matched_answer_short: m.result.answer_short,
+        pc_option_letter: m.result.pc_option_letter,
+        is_shuffled: m.result.is_shuffled,
+        score: m.result.score,
+        matched: true,
+      });
+    }
+    results.push({ index: i + 1, question_number: it.number || '', ...m });
+  }
+
+  return {
+    filename: file.name,
+    demoire_ms: cleaned.elapsedMs,
+    ai_ms: visionRes.aiMs || 0,
+    total_ms: Math.round(performance.now() - t0),
+    total_questions_found: results.length,
+    matched_count: matchedCount,
+    results,
+    error: '',
+  };
+}
+
 async function scanUploadedImage() {
-  if (!state.selectedUploadImg) return;
+  const entries = [...state.selectedUploadImgs];
+  if (!entries.length) return;
+
   const btn = document.getElementById('btnScanUploadedImg');
+  const summaryEl = document.getElementById('uploadBatchSummary');
+  const outBox = document.getElementById('uploadImageResults');
   btn.disabled = true;
-  btn.textContent = 'Đang xóa sọc & tra cứu...';
+  btn.textContent = entries.length > 1 ? `Đang quét ${entries.length} ảnh...` : 'Đang xóa sọc & tra cứu...';
 
   const multi = document.getElementById('chkUploadMulti').checked;
-  const outBox = document.getElementById('uploadImageResults');
-  outBox.innerHTML = `<div class="muted">Đang lọc sọc & nhận diện...</div>`;
+  const strengthSel = document.getElementById('uploadDemoireStrength');
+  const demoireStrength = strengthSel ? strengthSel.value : 'heavy';
+  const dbQuestions = await getCachedActiveQuestions();
+  const minScore = Number(state.settings.minScore || 90);
+
+  summaryEl.classList.add('hidden');
+  outBox.innerHTML = `<div class="muted">Đang xóa sọc chuyên sâu (${escapeHtml(demoireStrength)}) và nhận diện ${entries.length} ảnh...</div>`;
+
+  const tBatch0 = performance.now();
+  const groupOutputs = new Array(entries.length);
+  let completed = 0;
+
+  const renderProgress = () => {
+    const doneGroups = groupOutputs.filter(Boolean);
+    const totalQ = doneGroups.reduce((s, g) => s + (g.total_questions_found || 0), 0);
+    const totalHit = doneGroups.reduce((s, g) => s + (g.matched_count || 0), 0);
+
+    summaryEl.classList.remove('hidden');
+    summaryEl.innerHTML = `
+      <strong>${completed < entries.length ? `⏳ Đang quét ${completed}/${entries.length} ảnh...` : `✅ Đã quét xong ${entries.length} ảnh`}</strong>
+      <div class="muted">Xóa sọc mức: ${escapeHtml(demoireStrength)} · Thời gian: ${((performance.now() - tBatch0) / 1000).toFixed(1)}s</div>
+      <div style="font-size:14px; font-weight:800; color:var(--success-bright);">
+        Khớp ≥ ${Math.round(minScore)}%: ${totalHit} / ${totalQ} câu
+      </div>
+    `;
+
+    outBox.innerHTML = groupOutputs
+      .map((g, idx) => {
+        if (!g) {
+          return `<div class="upload-group-header"><span>⏳ Ảnh ${idx + 1}/${entries.length}: ${escapeHtml(entries[idx].file.name)}</span><span class="muted">Đang xử lý...</span></div>`;
+        }
+        if (g.error) {
+          return `
+            <div class="upload-group-header" style="border-color:rgba(239,68,68,0.45);">
+              <span>❌ Ảnh ${idx + 1}/${entries.length}: ${escapeHtml(g.filename)}</span>
+              <span class="badge badge-danger">Lỗi</span>
+            </div>
+            <div class="item-card miss">${escapeHtml(g.error)}</div>`;
+        }
+        const headerHtml =
+          entries.length > 1
+            ? `<div class="upload-group-header">
+                 <span>🖼️ Ảnh ${idx + 1}/${entries.length}: ${escapeHtml(g.filename)}</span>
+                 <span class="muted">Khớp ${g.matched_count}/${g.total_questions_found} · Lọc ${g.demoire_ms}ms · AI ${(g.ai_ms / 1000).toFixed(1)}s</span>
+               </div>`
+            : '';
+        return headerHtml + renderBatchResultsHtml(g.results);
+      })
+      .join('');
+  };
 
   try {
-    const data = await scanImageSource(state.selectedUploadImg, 'upload', { multi });
-    if (!data) {
-      outBox.innerHTML = '';
-      return;
+    // Chạy song song tối đa 2 ảnh cùng lúc (nhanh gấp đôi nhưng vẫn an toàn quota API)
+    const concurrency = Math.min(2, entries.length);
+    let nextIdx = 0;
+
+    async function worker() {
+      while (nextIdx < entries.length) {
+        const myIdx = nextIdx++;
+        const entry = entries[myIdx];
+        try {
+          groupOutputs[myIdx] = await processOneUploadImage(entry.file, demoireStrength, multi, dbQuestions, minScore);
+        } catch (err) {
+          groupOutputs[myIdx] = {
+            filename: entry.file.name,
+            total_questions_found: 0,
+            matched_count: 0,
+            results: [],
+            error: err.message || 'Lỗi quét ảnh',
+          };
+        }
+        completed++;
+        renderProgress();
+      }
     }
-    if (multi) {
-      renderBatchResults(outBox, data.results || []);
-    } else {
-      renderBatchResults(outBox, [{ index: 1, ...data }]);
-    }
+
+    renderProgress();
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    await loadHistory();
   } finally {
-    btn.disabled = false;
-    btn.textContent = '🔍 Quét & Tìm Đáp Án';
+    btn.disabled = state.selectedUploadImgs.length === 0;
+    btn.textContent =
+      state.selectedUploadImgs.length > 1
+        ? `🔍 Quét & Tìm Đáp Án (${state.selectedUploadImgs.length} ảnh)`
+        : '🔍 Quét & Tìm Đáp Án';
   }
 }
 
@@ -1871,14 +2101,62 @@ function bindEvents() {
     if (e.key === 'Enter') renderDbSearch();
   });
 
+  const btnQuickTools = document.getElementById('btnQuickOpenTools');
+  if (btnQuickTools) {
+    btnQuickTools.addEventListener('click', () => openModal('modalTools'));
+  }
   document.getElementById('uploadImageInput').addEventListener('change', (e) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    state.selectedUploadImg = f;
-    document.getElementById('btnPreviewDemoire').disabled = false;
-    document.getElementById('btnScanUploadedImg').disabled = false;
-    document.getElementById('demoireCompareBox').classList.add('hidden');
-    showToast(`Đã chọn ảnh: ${f.name}`);
+    const added = addUploadImages(e.target.files);
+    if (added > 0) {
+      showToast(`Đã thêm ${added} ảnh (Tổng ${state.selectedUploadImgs.length} ảnh sẵn sàng quét)`);
+    }
+    e.target.value = '';
+  });
+  const btnClearUploads = document.getElementById('btnClearUploadImgs');
+  if (btnClearUploads) {
+    btnClearUploads.addEventListener('click', clearUploadImages);
+  }
+  const uploadDropzone = document.getElementById('uploadImageDropzone');
+  if (uploadDropzone) {
+    ['dragenter', 'dragover'].forEach((evt) => {
+      uploadDropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        uploadDropzone.classList.add('drag-over');
+      });
+    });
+    ['dragleave', 'drop'].forEach((evt) => {
+      uploadDropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        uploadDropzone.classList.remove('drag-over');
+      });
+    });
+    uploadDropzone.addEventListener('drop', (e) => {
+      const added = addUploadImages(e.dataTransfer?.files);
+      if (added > 0) {
+        showToast(`Đã kéo-thả ${added} ảnh (Tổng ${state.selectedUploadImgs.length} ảnh)`);
+      }
+    });
+  }
+  // Hỗ trợ Ctrl+V dán ảnh trực tiếp trên máy tính (từ Zalo, Snipping Tool...)
+  window.addEventListener('paste', (e) => {
+    const activeTag = (document.activeElement?.tagName || '').toLowerCase();
+    if (activeTag === 'input' || activeTag === 'textarea') return;
+    const clipItems = Array.from(e.clipboardData?.items || []);
+    const imgFiles = clipItems
+      .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (!imgFiles.length) return;
+    e.preventDefault();
+    openModal('modalTools');
+    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'tabImage'));
+    ['tabImage', 'tabPdf', 'tabTextTest'].forEach((id) => {
+      document.getElementById(id).classList.toggle('hidden', id !== 'tabImage');
+    });
+    const added = addUploadImages(imgFiles);
+    if (added > 0) {
+      showToast(`📋 Đã dán ${added} ảnh từ bộ nhớ tạm (Tổng ${state.selectedUploadImgs.length} ảnh)`);
+    }
   });
   document.getElementById('btnPreviewDemoire').addEventListener('click', previewDemoireOnUpload);
   document.getElementById('btnScanUploadedImg').addEventListener('click', scanUploadedImage);

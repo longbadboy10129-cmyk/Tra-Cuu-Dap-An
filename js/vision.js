@@ -4,20 +4,25 @@
  */
 
 const SINGLE_QUESTION_PROMPT = `OCR chính xác tiếng Việt có dấu từ ảnh chụp màn hình PC.
-Trích xuất NGUYÊN VĂN TẤT CẢ các câu hỏi trắc nghiệm hiển thị đầy đủ/rõ ràng trong ảnh (tối đa 4 câu, theo thứ tự từ trên xuống dưới) kèm các phương án A/B/C/D tương ứng của từng câu nếu thấy.
+Trích xuất NGUYÊN VĂN TẤT CẢ các câu hỏi trắc nghiệm hiển thị đầy đủ/rõ ràng trong ảnh (tối đa 4 câu, theo thứ tự từ trên xuống dưới) kèm số thứ tự câu gốc vào "number" (ví dụ "24", "25") và các phương án A/B/C/D tương ứng nếu thấy.
 Bỏ qua câu bị cắt cụt quá nhiều ở mép ảnh, bỏ giao diện trình duyệt và bóng lóa. Không tự trả lời.
 Trả về DUY NHẤT JSON:
-{"items":[{"question":"Nội dung câu hỏi","options":{"A":"...","B":"...","C":"...","D":"..."}}]}
+{"items":[{"number":"24","question":"Nội dung câu hỏi","options":{"A":"...","B":"...","C":"...","D":"..."}}]}
 Nếu không thấy phương án của câu nào thì "options":{}. Nếu không đọc được câu nào thì {"items":[]}.`;
 
-const MULTI_QUESTION_PROMPT = `Bạn là hệ thống OCR chính xác cao chuyên đọc đề thi trắc nghiệm từ ảnh chụp hoặc trang PDF.
-Hãy trích xuất TẤT CẢ các câu hỏi trắc nghiệm xuất hiện trong ảnh này theo thứ tự từ trên xuống dưới.
-Giữ nguyên tiếng Việt có dấu chuẩn xác, KHÔNG tự giải thích hay bịa thêm nội dung.
-Trả về DUY NHẤT một JSON hợp lệ theo đúng cấu trúc:
+const MULTI_QUESTION_PROMPT = `Bạn là hệ thống OCR chính xác cao chuyên đọc đề thi trắc nghiệm từ ảnh chụp màn hình máy tính (kể cả ảnh có sọc, hơi nghiêng hoặc dính khung laptop) và trang PDF.
+Hãy trích xuất NGUYÊN VĂN TẤT CẢ các câu hỏi trắc nghiệm xuất hiện đầy đủ/đọc được trong ảnh theo thứ tự từ trên xuống dưới.
+Quy tắc bắt buộc:
+- Giữ nguyên tiếng Việt có dấu, đơn vị số (220kV, 500kV, MUP 5, 0,5-1,7m...) chuẩn xác.
+- Bỏ qua thanh địa chỉ trình duyệt, bàn phím máy tính, thanh câu hỏi bên phải (01 02 07...) và câu bị cắt cụt không đọc được nội dung chính.
+- Đọc đầy đủ cả các phương án đang bị tô màu nền (highlight xanh/vàng).
+- Ghi số thứ tự gốc của câu vào trường "number" (ví dụ "24", "25") nếu thấy trên màn hình, không thấy thì để "".
+- KHÔNG tự trả lời hay suy đoán. Trả về DUY NHẤT JSON hợp lệ:
 {
   "items": [
     {
-      "question": "Nội dung câu hỏi 1",
+      "number": "24",
+      "question": "Nội dung câu hỏi",
       "options": {
         "A": "Nội dung A",
         "B": "Nội dung B",
@@ -302,13 +307,31 @@ export async function extractFromImageVision(base64Data, config = {}, multi = fa
   }
   const aiMs = Math.round(performance.now() - tAi0);
 
+function extractQuestionNumber(rawNum, rawQuestion) {
+  const numStr = String(rawNum || '').trim();
+  const mDirect = numStr.match(/\d{1,4}/);
+  if (mDirect) return mDirect[0];
+  const q = String(rawQuestion || '').trim();
+  const mPrefix = q.match(/^(?:câu(?:\s*hỏi)?|question|bài|q|cau)\s*#?\s*(\d{1,4})\b/i)
+    || q.match(/^(?:\[\s*(\d{1,4})\s*]|\(\s*(\d{1,4})\s*\)|(\d{1,4})\s*[.:)\-])/)
+    || q.match(/^(\d{1,3})\s+(?=\p{Lu})/u);
+  if (mPrefix) {
+    return mPrefix[1] || mPrefix[2] || mPrefix[3] || '';
+  }
+  return '';
+}
+
   const list = Array.isArray(raw.items) ? raw.items : raw.question ? [raw] : [];
   const items = list
     .filter((it) => it && typeof it === 'object' && String(it.question || '').trim())
-    .map((it) => ({
-      question: String(it.question).trim(),
-      options: normalizeOptionsDict(it.options),
-    }));
+    .map((it) => {
+      const q = String(it.question).trim();
+      return {
+        number: extractQuestionNumber(it.number, q),
+        question: q,
+        options: normalizeOptionsDict(it.options),
+      };
+    });
 
   if (multi) {
     return { engine, items, resolvedModel, modelSwitched, aiMs };
