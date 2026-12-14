@@ -30,7 +30,7 @@ const STORAGE_KEY = 'pc_answer_scanner_ios_settings_v1';
 const DEFAULT_SETTINGS = {
   provider: 'gemini',
   apiKey: '',
-  model: 'gemini-2.5-flash',
+  model: 'gemini-flash-latest',
   baseUrl: '',
   minScore: 90,
   demoireStrength: 'standard',
@@ -265,7 +265,8 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
   try {
     const cleaned = await removePcScreenMoireClient(blobOrCanvas, {
       strength: state.settings.demoireStrength,
-      maxSide: 1400,
+      maxSide: 1100,
+      quality: 0.85,
     });
 
     const visionRes = await extractFromImageVision(cleaned.cleanedBase64, state.settings, Boolean(options.multi));

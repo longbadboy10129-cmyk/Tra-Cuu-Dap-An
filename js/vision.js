@@ -112,33 +112,49 @@ export async function listAvailableGeminiModels(apiKey) {
   return models.sort((a, b) => scoreModel(b) - scoreModel(a));
 }
 
-async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt) {
+async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt, timeoutMs = 12000) {
   const cleanModel = String(modelName || '').replace(/^models\//, '').trim();
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            { text: prompt },
-            {
-              inline_data: {
-                mime_type: 'image/jpeg',
-                data: base64Jpeg,
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              {
+                inline_data: {
+                  mime_type: 'image/jpeg',
+                  data: base64Jpeg,
+                },
               },
-            },
-          ],
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.0,
+          responseMimeType: 'application/json',
         },
-      ],
-      generationConfig: {
-        temperature: 0.0,
-        responseMimeType: 'application/json',
-      },
-    }),
-  });
+      }),
+    });
+  } catch (netErr) {
+    if (netErr && netErr.name === 'AbortError') {
+      const e = new Error(`Model ${cleanModel} phản hồi quá chậm (> ${Math.round(timeoutMs / 1000)}s)`);
+      e.status = 504;
+      throw e;
+    }
+    throw netErr;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!resp.ok) {
     const errText = await resp.text();
@@ -156,30 +172,35 @@ async function callGeminiOnce(base64Jpeg, apiKey, modelName, prompt) {
 }
 
 async function callGeminiVisionWithAutoFallback(base64Jpeg, apiKey, requestedModel, prompt) {
-  const initialModel = String(requestedModel || 'gemini-2.5-flash').replace(/^models\//, '').trim();
+  const initialModel = String(requestedModel || 'gemini-flash-latest').replace(/^models\//, '').trim();
   try {
-    const raw = await callGeminiOnce(base64Jpeg, apiKey, initialModel, prompt);
+    const raw = await callGeminiOnce(base64Jpeg, apiKey, initialModel, prompt, 12000);
     return { raw, resolvedModel: initialModel, switched: false };
   } catch (err) {
-    // Nếu lỗi 404 (model không tồn tại/đã ngừng hỗ trợ) hoặc 400 không hỗ trợ model -> tự dò model khả dụng!
-    const isModelMissing =
+    // Tự động chuyển sang model khả dụng khác khi bị 404 (không tồn tại), 503 (quá tải), 429 (rate limit), hoặc 504 (timeout)
+    const shouldFallback =
       err.status === 404 ||
-      /not found|no longer available|deprecated|not supported/i.test(err.message || '');
-    if (!isModelMissing) throw err;
+      err.status === 503 ||
+      err.status === 429 ||
+      err.status === 504 ||
+      /not found|no longer available|deprecated|overloaded|high demand|not supported/i.test(err.message || '');
+    if (!shouldFallback) throw err;
 
-    const available = await listAvailableGeminiModels(apiKey);
-    const candidates = available.filter((m) => m !== initialModel).slice(0, 4);
-    if (!candidates.length) {
-      throw new Error(
-        `Model "${initialModel}" không còn khả dụng và không tìm thấy model Gemini nào khác cho API Key này.`
-      );
+    let available = [];
+    try {
+      available = await listAvailableGeminiModels(apiKey);
+    } catch {
+      available = ['gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'];
     }
+    const candidates = available.filter((m) => m !== initialModel).slice(0, 4);
+    if (!candidates.length) throw err;
 
     let lastErr = err;
     for (const candidate of candidates) {
       try {
-        const raw = await callGeminiOnce(base64Jpeg, apiKey, candidate, prompt);
-        return { raw, resolvedModel: candidate, switched: true };
+        const raw = await callGeminiOnce(base64Jpeg, apiKey, candidate, prompt, 12000);
+        // Chỉ lưu đổi model cố định khi model cũ bị 404 (không tồn tại); nếu 503 tạm thời vẫn trả kết quả ngay
+        return { raw, resolvedModel: candidate, switched: err.status === 404 };
       } catch (e2) {
         lastErr = e2;
       }
