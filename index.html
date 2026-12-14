@@ -42,6 +42,9 @@
         <button id="btnRoiSize" class="roi-size-btn" type="button">Khung: Vừa</button>
       </div>
       <div id="roiFrame" class="roi-frame">
+        <img id="roiFrozenImg" class="roi-frozen-img hidden" alt="Ảnh vừa chụp" />
+        <div id="roiFlash" class="roi-flash"></div>
+        <span id="roiCapturedBadge" class="roi-captured-badge hidden">📸 ĐÃ CHỤP</span>
         <span class="roi-corner tl"></span>
         <span class="roi-corner tr"></span>
         <span class="roi-corner bl"></span>
@@ -97,12 +100,17 @@
             <span id="hudExpandLabel" class="hud-expand-label">Chi tiết ↑</span>
           </div>
 
-          <div id="hudQuestionShort" class="hud-q-short">
-            Chưa quét câu nào — mở 📚 Nguồn để nạp file Excel/CSV lưu vào iPhone.
-          </div>
+          <div class="hud-main-row">
+            <img id="hudThumbImg" class="hud-thumb hidden" alt="Ảnh vừa chụp" title="Chạm xem ảnh vừa chụp" />
+            <div class="hud-text-col">
+              <div id="hudQuestionShort" class="hud-q-short">
+                Chưa quét câu nào — mở 📚 Nguồn để nạp file Excel/CSV lưu vào iPhone.
+              </div>
 
-          <div id="hudAnswerShort" class="hud-a-short">
-            Bấm ⚡ để chụp nhanh hoặc bật 🔄 Quét tự động
+              <div id="hudAnswerShort" class="hud-a-short">
+                Bấm ⚡ để chụp nhanh hoặc bật 🔄 Quét tự động
+              </div>
+            </div>
           </div>
 
           <div id="hudSubline" class="hud-subline">

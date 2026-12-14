@@ -55,6 +55,9 @@ const state = {
   lastScannedFrameSig: null,
   stableCounter: 0,
   hudExpanded: false,
+  scanSeq: 0,
+  lastCapturedUrl: '',
+  freezeTimer: null,
   selectedImportFile: null,
   selectedUploadImg: null,
   selectedPdfFile: null,
@@ -250,17 +253,79 @@ function computeFrameDiff(sigA, sigB) {
   return sum / sigA.length;
 }
 
+function triggerCaptureVisualFeedback(previewUrl, seqNum) {
+  const flashEl = document.getElementById('roiFlash');
+  const frozenEl = document.getElementById('roiFrozenImg');
+  const capBadge = document.getElementById('roiCapturedBadge');
+  const thumbEl = document.getElementById('hudThumbImg');
+
+  // Hiệu ứng chớp màn hình như bấm máy ảnh iPhone
+  if (flashEl) {
+    flashEl.classList.add('active');
+    setTimeout(() => flashEl.classList.remove('active'), 140);
+  }
+
+  // Đóng băng ảnh vừa chụp trong khung ngắm 0.9s để người dùng thấy rõ đã bắt trúng câu hỏi
+  if (previewUrl) {
+    state.lastCapturedUrl = previewUrl;
+    if (thumbEl) {
+      thumbEl.src = previewUrl;
+      thumbEl.classList.remove('hidden');
+    }
+    if (frozenEl && state.cameraActive) {
+      frozenEl.src = previewUrl;
+      frozenEl.classList.remove('hidden');
+      if (capBadge) {
+        capBadge.textContent = `📸 ĐÃ CHỤP #${seqNum}`;
+        capBadge.classList.remove('hidden');
+      }
+      clearTimeout(state.freezeTimer);
+      state.freezeTimer = setTimeout(() => {
+        frozenEl.classList.add('hidden');
+        if (capBadge) capBadge.classList.add('hidden');
+      }, 900);
+    }
+  }
+}
+
+function renderHudScanningState(seqNum) {
+  const hudCard = document.getElementById('hudCard');
+  hudCard.classList.remove('matched', 'not-matched');
+  document.getElementById('hudBadges').innerHTML =
+    `<span class="badge badge-neutral">⏳ Đang quét ảnh #${seqNum}...</span>`;
+  document.getElementById('hudQuestionShort').textContent = 'Đã chụp xong — đang lọc sọc PC & đọc nội dung câu hỏi...';
+  document.getElementById('hudAnswerShort').textContent = 'Vui lòng chờ 1–2 giây...';
+  document.getElementById('hudMappingNote').textContent = 'Ảnh vừa chụp đã hiển thị ở góc trái thẻ này';
+  document.getElementById('hudTiming').textContent = '';
+}
+
 // ==================== QUÉT ẢNH ĐỘC LẬP 100% TRÊN THIẾT BỊ ====================
 async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}) {
   if (state.isScanning) return null;
   state.isScanning = true;
+  state.scanSeq += 1;
+  const currentSeq = state.scanSeq;
   const t0 = performance.now();
 
   const shutterBtn = document.getElementById('btnShutter');
+  const shutterInner = document.getElementById('shutterInner');
   shutterBtn.classList.add('busy');
+  if (shutterInner) shutterInner.textContent = '⏳';
   roiFrameEl.classList.remove('state-matched', 'state-miss');
   roiFrameEl.classList.add('state-scanning', 'beam-active');
-  document.getElementById('roiHintText').textContent = 'Đang khử sọc PC & gửi AI Vision...';
+  document.getElementById('roiHintText').textContent = `Đã chụp #${currentSeq} · Đang đọc AI...`;
+
+  // Tạo ảnh xem trước ngay lập tức cho người dùng thấy đã chụp xong
+  let quickPreviewUrl = '';
+  if (blobOrCanvas instanceof HTMLCanvasElement) {
+    quickPreviewUrl = blobOrCanvas.toDataURL('image/jpeg', 0.8);
+  } else if (blobOrCanvas instanceof Blob) {
+    quickPreviewUrl = URL.createObjectURL(blobOrCanvas);
+  }
+  if (!options.multi) {
+    triggerCaptureVisualFeedback(quickPreviewUrl, currentSeq);
+    renderHudScanningState(currentSeq);
+  }
 
   try {
     const cleaned = await removePcScreenMoireClient(blobOrCanvas, {
@@ -268,6 +333,16 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
       maxSide: 1100,
       quality: 0.85,
     });
+
+    // Cập nhật thumbnail sang ảnh đã xóa sọc sắc nét
+    if (!options.multi && cleaned.cleanedDataUrl) {
+      state.lastCapturedUrl = cleaned.cleanedDataUrl;
+      const thumbEl = document.getElementById('hudThumbImg');
+      if (thumbEl) {
+        thumbEl.src = cleaned.cleanedDataUrl;
+        thumbEl.classList.remove('hidden');
+      }
+    }
 
     const visionRes = await extractFromImageVision(cleaned.cleanedBase64, state.settings, Boolean(options.multi));
     if (visionRes.modelSwitched && visionRes.resolvedModel) {
@@ -331,18 +406,19 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
 
     const payload = {
       ...matchRes,
+      scan_seq: currentSeq,
       engine: visionRes.engine,
       demoire_ms: cleaned.elapsedMs,
       demoire_strength: cleaned.strength,
       total_ms: Math.round(performance.now() - t0),
-      cleaned_image_url: state.settings.returnCleaned ? cleaned.cleanedDataUrl : '',
+      cleaned_image_url: cleaned.cleanedDataUrl,
     };
 
     renderHudResult(payload);
     await loadHistory();
     return payload;
   } catch (err) {
-    renderHudError(err.message);
+    renderHudError(err.message, currentSeq);
     if (String(err.message).includes('API Key')) {
       showToast('Chưa nhập API Key — mở ⚙️ để dán Gemini API Key', 3800);
       if (state.autoScan) toggleAutoScan(false);
@@ -353,12 +429,13 @@ async function scanImageSource(blobOrCanvas, sourceType = 'camera', options = {}
   } finally {
     state.isScanning = false;
     shutterBtn.classList.remove('busy');
+    if (shutterInner) shutterInner.textContent = '⚡';
     roiFrameEl.classList.remove('state-scanning');
     if (!state.autoScan) {
       roiFrameEl.classList.remove('beam-active');
-      document.getElementById('roiHintText').textContent = 'Đưa câu hỏi & đáp án vào khung';
+      document.getElementById('roiHintText').textContent = `Xong #${currentSeq} · Bấm ⚡ chụp câu tiếp theo`;
     } else {
-      document.getElementById('roiHintText').textContent = 'AUTO: Đang canh câu hỏi tiếp theo...';
+      document.getElementById('roiHintText').textContent = `AUTO xong #${currentSeq} · Đang canh câu mới...`;
     }
   }
 }
@@ -481,6 +558,8 @@ function renderHudResult(data) {
   if (data.demoire_ms && data.demoire_strength !== 'off') timingParts.push(`Lọc sọc ${data.demoire_ms}ms`);
   timingEl.textContent = timingParts.join(' · ');
 
+  const seqTag = data.scan_seq ? `#${data.scan_seq} · ` : '';
+
   if (data.matched && data.result) {
     const r = data.result;
     hudCard.classList.add('matched');
@@ -491,7 +570,7 @@ function renderHudResult(data) {
     if (r.pc_option_letter) {
       badgeHtml.push(`<span class="badge badge-pc-letter">PC: CHỌN ${escapeHtml(r.pc_option_letter)}</span>`);
     }
-    badgeHtml.push(`<span class="badge badge-success">✓ Khớp ${Math.round(r.score)}%</span>`);
+    badgeHtml.push(`<span class="badge badge-success">✓ ${seqTag}Khớp ${Math.round(r.score)}%</span>`);
     if (r.is_shuffled) {
       badgeHtml.push(`<span class="badge badge-shuffle">🔀 Đã đảo (gốc ${escapeHtml(r.original_label)})</span>`);
     } else if (r.original_label && r.pc_option_letter) {
@@ -546,7 +625,7 @@ function renderHudResult(data) {
     hudCard.classList.add('not-matched');
     roiFrameEl.classList.add('state-miss');
 
-    badgesEl.innerHTML = `<span class="badge badge-danger">Chưa đạt ≥ ${Math.round(data.min_score || 90)}%</span>
+    badgesEl.innerHTML = `<span class="badge badge-danger">${seqTag}Chưa đạt ≥ ${Math.round(data.min_score || 90)}%</span>
       <span class="badge badge-neutral">Cao nhất: ${Math.round(data.best_score || 0)}%</span>`;
     qShortEl.textContent = data.scanned_question_short
       ? `Đọc được: ${data.scanned_question_short}`
@@ -590,11 +669,12 @@ function renderHudResult(data) {
   }
 }
 
-function renderHudError(msg) {
+function renderHudError(msg, seqNum = null) {
   const hudCard = document.getElementById('hudCard');
   hudCard.classList.remove('matched');
   hudCard.classList.add('not-matched');
-  document.getElementById('hudBadges').innerHTML = `<span class="badge badge-danger">⚠ Lỗi quét</span>`;
+  const tag = seqNum ? `#${seqNum} · ` : '';
+  document.getElementById('hudBadges').innerHTML = `<span class="badge badge-danger">⚠ ${tag}Lỗi quét</span>`;
   document.getElementById('hudAnswerShort').textContent = msg;
 }
 
